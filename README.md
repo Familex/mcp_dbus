@@ -121,6 +121,7 @@ Arguments are specified as strings in the format `"type:value"`:
 - `"byte:255"` - Single byte (0-255)
 - `"objpath:/org/freedesktop/systemd1"` - D-Bus object path
 - `"signature:s"` - D-Bus type signature
+- `"variant:string:hello"` - Variants
 
 #### Arrays
 - `"array:string:hello,world,test"` - Array of strings
@@ -130,6 +131,7 @@ Arguments are specified as strings in the format `"type:value"`:
 #### Dictionaries
 - `"dict:string:string:key1,value1,key2,value2"` - String-to-string dictionary
 - `"dict:string:int32:count,42,size,100"` - String-to-integer dictionary
+- `"dict:string:variant:name,string:John,age,int32:42"` - String-to-variant dictionary
 
 ### Example Usage
 

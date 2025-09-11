@@ -9,7 +9,7 @@ use std::hash::Hash;
 use std::str::FromStr;
 use zbus;
 use zbus::connection::Connection;
-use zvariant::{ObjectPath, Signature, Structure, StructureBuilder};
+use zvariant::{ObjectPath, Signature, Structure, StructureBuilder, Value};
 
 #[derive(Clone, serde::Deserialize, JsonSchema)]
 pub struct CallMethodRequest {
@@ -34,7 +34,7 @@ impl DBusClient {
     }
 
     #[tool(
-        description = "Call a D-Bus method. Arguments are in the format 'type:value'. For example, 'string:hello', 'array:string:hello,world' or 'dict:string:string:key1,value1,key2,value2'."
+        description = "Call a D-Bus method. Arguments are in the format 'type:value'. For example, 'string:hello', 'array:string:hello,world', 'dict:string:string:key1,value1,key2,value2', or 'variant:string:hello'."
     )]
     pub async fn call_method(
         &self,
@@ -194,6 +194,44 @@ where
     Ok(dict)
 }
 
+// Build a variant value from type and value strings.
+fn build_variant(type_name: &str, value: &str) -> Result<Value<'static>, ErrorData> {
+    match type_name {
+        "int32" => Ok(Value::I32(from_str::<i32>(value)?)),
+        "uint32" => Ok(Value::U32(from_str::<u32>(value)?)),
+        "int64" => Ok(Value::I64(from_str::<i64>(value)?)),
+        "uint64" => Ok(Value::U64(from_str::<u64>(value)?)),
+        "int16" => Ok(Value::I16(from_str::<i16>(value)?)),
+        "uint16" => Ok(Value::U16(from_str::<u16>(value)?)),
+        "byte" => Ok(Value::U8(from_str::<u8>(value)?)),
+        "double" => Ok(Value::F64(from_str::<f64>(value)?)),
+        "boolean" | "bool" => Ok(Value::Bool(from_str::<bool>(value)?)),
+        "string" => Ok(Value::Str(value.to_string().into())),
+        "signature" => {
+            let sig = Signature::try_from(value).map_err(|e| {
+                ErrorData::internal_error(
+                    "Invalid signature",
+                    Some(serde_json::Value::String(e.to_string())),
+                )
+            })?;
+            Ok(Value::Signature(sig))
+        }
+        "objpath" => {
+            let obj_path = ObjectPath::try_from(value.to_string()).map_err(|e| {
+                ErrorData::internal_error(
+                    "Invalid object path",
+                    Some(serde_json::Value::String(e.to_string())),
+                )
+            })?;
+            Ok(Value::ObjectPath(obj_path))
+        }
+        _ => Err(ErrorData::internal_error(
+            format!("Unsupported variant type: {}", type_name),
+            None,
+        )),
+    }
+}
+
 // Build a message body, parsing values from the arguments. Arguments encode the
 // type of the value into the string itself in the format "type:value". All
 // basic types are supported, as well as arrays of basic types.
@@ -254,6 +292,24 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, ErrorData> {
             }
             "string" => {
                 builder = builder.add_field(value.to_string());
+            }
+            "variant" => {
+                let (variant_type, variant_value) = {
+                    let splits = value.splitn(2, ':').collect::<Vec<&str>>();
+                    if splits.len() != 2 {
+                        return Err(ErrorData::internal_error(
+                            format!(
+                                "Invalid variant format '{}': expected format: variant:<type>:<value>",
+                                value
+                            ),
+                            None,
+                        ));
+                    }
+                    (splits[0], splits[1])
+                };
+
+                let variant_value = build_variant(variant_type, variant_value)?;
+                builder = builder.add_field(variant_value);
             }
             "array" => {
                 let (element_type, values) = {
@@ -347,6 +403,13 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, ErrorData> {
                             .collect();
                         builder = builder.add_field(array?);
                     }
+                    "variant" => {
+                        let array: Result<Vec<Value<'static>>, ErrorData> = values
+                            .iter()
+                            .map(|v| build_variant(v.trim(), v.trim()))
+                            .collect();
+                        builder = builder.add_field(array?);
+                    }
                     _ => {
                         return Err(ErrorData::internal_error(
                             format!("Unsupported array element type: {}", element_type),
@@ -370,7 +433,10 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, ErrorData> {
                     (
                         splits[0],
                         splits[1],
-                        splits[2].split(',').collect::<Vec<&str>>(),
+                        splits[2]
+                            .trim_matches('"')
+                            .split(',')
+                            .collect::<Vec<&str>>(),
                     )
                 };
 
@@ -417,6 +483,26 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, ErrorData> {
                     }
                     ("string", "string") => {
                         builder = builder.add_field(build_dict::<String, String>(pairs)?);
+                    }
+                    ("string", "variant") => {
+                        let mut dict: HashMap<String, Value<'static>> = HashMap::new();
+                        for chunk in pairs.chunks(2) {
+                            let (key, variant_type, variant_value) = {
+                                let (variant_type, variant_value) = {
+                                    let splits = chunk[1].splitn(2, ':').collect::<Vec<&str>>();
+                                    (splits[0], splits[1])
+                                };
+                                (
+                                    chunk[0].trim_matches('"'),
+                                    variant_type.trim_matches('"'),
+                                    variant_value.trim_matches('"'),
+                                )
+                            };
+                            let encoded_variant = build_variant(variant_type, variant_value)?;
+                            dict.insert(key.to_string(), encoded_variant);
+                        }
+
+                        builder = builder.add_field(dict);
                     }
                     _ => {
                         return Err(ErrorData::internal_error(
@@ -473,6 +559,17 @@ mod tests {
     }
 
     #[test]
+    fn test_dictionary_string_variant() {
+        let args = vec!["dict:string:variant:\"name\",\"string:John\",\"zip\",\"int32:10001\""];
+        let result = build_body(args);
+        assert!(
+            result.is_ok(),
+            "String-variant dictionary parsing should succeed: {:?}",
+            result
+        );
+    }
+
+    #[test]
     fn test_dictionary_invalid_pairs() {
         let args = vec!["dict:string:int32:\"one\",1,\"two\""];
         let result = build_body(args);
@@ -490,5 +587,52 @@ mod tests {
             result.is_err(),
             "Dictionary with unsupported key type should fail"
         );
+    }
+
+    #[test]
+    fn test_variant_string() {
+        let args = vec!["variant:string:hello"];
+        let result = build_body(args);
+        assert!(
+            result.is_ok(),
+            "Variant string parsing should succeed: {:?}",
+            result
+        );
+    }
+
+    #[test]
+    fn test_variant_int32() {
+        let args = vec!["variant:int32:42"];
+        let result = build_body(args);
+        assert!(
+            result.is_ok(),
+            "Variant int32 parsing should succeed: {:?}",
+            result
+        );
+    }
+
+    #[test]
+    fn test_variant_boolean() {
+        let args = vec!["variant:bool:true"];
+        let result = build_body(args);
+        assert!(
+            result.is_ok(),
+            "Variant boolean parsing should succeed: {:?}",
+            result
+        );
+    }
+
+    #[test]
+    fn test_variant_invalid_format() {
+        let args = vec!["variant:string"];
+        let result = build_body(args);
+        assert!(result.is_err(), "Variant with invalid format should fail");
+    }
+
+    #[test]
+    fn test_variant_unsupported_type() {
+        let args = vec!["variant:float:3.14"];
+        let result = build_body(args);
+        assert!(result.is_err(), "Variant with unsupported type should fail");
     }
 }
