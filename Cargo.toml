@@ -1,0 +1,22 @@
+[package]
+name = "mcp_dbus"
+description = "A MCP server enabling the use of D-Bus methods"
+version = "0.1.0"
+license = "MIT"
+authors = ["Link <link@sub-pop.net>"]
+repository = "https://github.com/subpop/mcp_dbus"
+documentation = "https://github.com/subpop/mcp_dbus"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.99"
+futures-util = "0.3"
+rmcp = { version = "0.6.3", features = ["transport-io"] }
+schemars = "1.0.4"
+serde = "1.0.219"
+serde_json = "1.0.143"
+tokio = { version = "1.47.1", features = ["io-std", "rt-multi-thread"] }
+tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
+zbus = "5.10.0"
+zvariant = "5.7.0"
