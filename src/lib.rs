@@ -406,7 +406,14 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, ErrorData> {
                     "variant" => {
                         let array: Result<Vec<Value<'static>>, ErrorData> = values
                             .iter()
-                            .map(|v| build_variant(v.trim(), v.trim()))
+                            .map(|v| {
+                                let (variant_type, variant_value) = {
+                                    let splits = v.splitn(2, ':').collect::<Vec<&str>>();
+                                    (splits[0], splits[1])
+                                };
+                                let variant_value = build_variant(variant_type, variant_value)?;
+                                Ok(variant_value)
+                            })
                             .collect();
                         builder = builder.add_field(array?);
                     }
@@ -535,6 +542,225 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, ErrorData> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_int32() {
+        let args = vec!["int32:42"];
+        let result = build_body(args);
+        assert!(result.is_ok(), "Int32 parsing should succeed: {:?}", result);
+        let body = result.unwrap();
+        assert_eq!(body.fields()[0], Value::I32(42));
+    }
+
+    #[test]
+    fn test_uint32() {
+        let args = vec!["uint32:42"];
+        let result = build_body(args);
+        assert!(
+            result.is_ok(),
+            "Uint32 parsing should succeed: {:?}",
+            result
+        );
+        let body = result.unwrap();
+        assert_eq!(body.fields()[0], Value::U32(42));
+    }
+
+    #[test]
+    fn test_int64() {
+        let args = vec!["int64:42"];
+        let result = build_body(args);
+        assert!(result.is_ok(), "Int64 parsing should succeed: {:?}", result);
+        let body = result.unwrap();
+        assert_eq!(body.fields()[0], Value::I64(42));
+    }
+
+    #[test]
+    fn test_uint64() {
+        let args = vec!["uint64:42"];
+        let result = build_body(args);
+        assert!(
+            result.is_ok(),
+            "Uint64 parsing should succeed: {:?}",
+            result
+        );
+        let body = result.unwrap();
+        assert_eq!(body.fields()[0], Value::U64(42));
+    }
+
+    #[test]
+    fn test_int16() {
+        let args = vec!["int16:42"];
+        let result = build_body(args);
+        assert!(result.is_ok(), "Int16 parsing should succeed: {:?}", result);
+        let body = result.unwrap();
+        assert_eq!(body.fields()[0], Value::I16(42));
+    }
+
+    #[test]
+    fn test_uint16() {
+        let args = vec!["uint16:42"];
+        let result = build_body(args);
+        assert!(
+            result.is_ok(),
+            "Uint16 parsing should succeed: {:?}",
+            result
+        );
+        let body = result.unwrap();
+        assert_eq!(body.fields()[0], Value::U16(42));
+    }
+
+    #[test]
+    fn test_byte() {
+        let args = vec!["byte:42"];
+        let result = build_body(args);
+        assert!(result.is_ok(), "Byte parsing should succeed: {:?}", result);
+        let body = result.unwrap();
+        assert_eq!(body.fields()[0], Value::U8(42));
+    }
+
+    #[test]
+    fn test_double() {
+        let args = vec!["double:42.0"];
+        let result = build_body(args);
+        assert!(
+            result.is_ok(),
+            "Double parsing should succeed: {:?}",
+            result
+        );
+        let body = result.unwrap();
+        assert_eq!(body.fields()[0], Value::F64(42.0));
+    }
+
+    #[test]
+    fn test_boolean() {
+        let args = vec!["boolean:true"];
+        let result = build_body(args);
+        assert!(
+            result.is_ok(),
+            "Boolean parsing should succeed: {:?}",
+            result
+        );
+        let body = result.unwrap();
+        assert_eq!(body.fields()[0], Value::Bool(true));
+    }
+
+    #[test]
+    fn test_signature() {
+        let args = vec!["signature:s"];
+        let result = build_body(args);
+        assert!(
+            result.is_ok(),
+            "Signature parsing should succeed: {:?}",
+            result
+        );
+        let body = result.unwrap();
+        assert_eq!(
+            body.fields()[0],
+            Value::Signature(Signature::try_from("s").unwrap())
+        );
+    }
+
+    #[test]
+    fn test_object_path() {
+        let args = vec!["objpath:/org/freedesktop/systemd1"];
+        let result = build_body(args);
+        assert!(
+            result.is_ok(),
+            "Object path parsing should succeed: {:?}",
+            result
+        );
+        let body = result.unwrap();
+        assert_eq!(
+            body.fields()[0],
+            Value::ObjectPath(ObjectPath::try_from("/org/freedesktop/systemd1").unwrap())
+        );
+    }
+
+    #[test]
+    fn test_string() {
+        let args = vec!["string:hello"];
+        let result = build_body(args);
+        assert!(
+            result.is_ok(),
+            "String parsing should succeed: {:?}",
+            result
+        );
+        let body = result.unwrap();
+        assert_eq!(body.fields()[0], Value::Str(String::from("hello").into()));
+    }
+
+    #[test]
+    fn test_string_array() {
+        let args = vec!["array:string:hello,world"];
+        let result = build_body(args);
+        assert!(
+            result.is_ok(),
+            "String array parsing should succeed: {:?}",
+            result
+        );
+        let body = result.unwrap();
+        assert_eq!(
+            body.fields()[0],
+            Value::Array(zvariant::Array::from(vec!["hello", "world"])),
+        );
+    }
+
+    #[test]
+    fn test_object_path_array() {
+        let args = vec!["array:objpath:/org/freedesktop/systemd1,/org/freedesktop/systemd2"];
+        let result = build_body(args);
+        assert!(
+            result.is_ok(),
+            "Object path array parsing should succeed: {:?}",
+            result
+        );
+        let body = result.unwrap();
+        assert_eq!(
+            body.fields()[0],
+            Value::Array(zvariant::Array::from(vec![
+                ObjectPath::try_from("/org/freedesktop/systemd1").unwrap(),
+                ObjectPath::try_from("/org/freedesktop/systemd2").unwrap(),
+            ]))
+        );
+    }
+
+    #[test]
+    fn test_signature_array() {
+        let args = vec!["array:signature:s,t"];
+        let result = build_body(args);
+        assert!(
+            result.is_ok(),
+            "Signature array parsing should succeed: {:?}",
+            result
+        );
+        let body = result.unwrap();
+        assert_eq!(
+            body.fields()[0],
+            Value::Array(zvariant::Array::from(vec![
+                Signature::try_from("s").unwrap(),
+                Signature::try_from("t").unwrap(),
+            ]))
+        );
+    }
+
+    #[test]
+    fn test_variant_array() {
+        let args = vec!["array:variant:string:hello,string:world"];
+        let result = build_body(args);
+        assert!(
+            result.is_ok(),
+            "Variant array parsing should succeed: {:?}",
+            result
+        );
+        let body = result.unwrap();
+        assert_eq!(
+            body.fields()[0],
+            Value::Array(zvariant::Array::from(vec![
+                Value::Str(String::from("hello").into()),
+                Value::Str(String::from("world").into()),
+            ])),
+        );
+    }
 
     #[test]
     fn test_dictionary_string_int32() {
