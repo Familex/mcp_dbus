@@ -13,10 +13,20 @@ use zvariant::{ObjectPath, Signature, Structure, StructureBuilder, Value};
 
 #[derive(Clone, serde::Deserialize, JsonSchema)]
 pub struct CallMethodRequest {
+    /// The D-Bus service name.
     service: String,
+    /// The D-Bus object path.
     object_path: String,
+    /// The D-Bus interface name.
     interface: String,
+    /// The D-Bus method name.
     method: String,
+    /// The D-Bus method arguments.
+    ///
+    /// Arguments are specified as strings in the format `"type:value"`.
+    /// For example, `"string:hello"`, `"array:string:hello,world"`,
+    /// `"dict:string:string:key1,value1,key2,value2"`, or
+    /// `"variant:string:hello"`.
     args: Vec<String>,
 }
 
@@ -33,9 +43,7 @@ impl DBusClient {
         }
     }
 
-    #[tool(
-        description = "Call a D-Bus method. Arguments are in the format 'type:value'. For example, 'string:hello', 'array:string:hello,world', 'dict:string:string:key1,value1,key2,value2', or 'variant:string:hello'."
-    )]
+    #[tool(description = "Call a D-Bus method.")]
     pub async fn call_method(
         &self,
         params: Parameters<CallMethodRequest>,
