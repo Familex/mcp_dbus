@@ -154,7 +154,7 @@ impl ServerHandler for DBusClient {
     fn get_info(&self) -> ServerInfo {
         ServerInfo {
             server_info: Implementation::from_build_env(),
-            instructions: Some("This server provides tools for calling methods on D-Bus services. Tools: call_method.".into()),
+            instructions: Some("Use this tool to call methods on D-Bus services. For example, invoke a method like 'GetProperty' or 'CallWithArgs' on a specified service. Ensure the service name, object path, interface, and method name are provided, and include any required arguments in the call.".into()),
             capabilities: ServerCapabilities::builder().enable_tools().build(),
             ..Default::default()
         }
