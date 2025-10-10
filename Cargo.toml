@@ -10,13 +10,19 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.99"
-futures-util = "0.3"
-rmcp = { version = "0.6.3", features = ["transport-io"] }
-schemars = "1.0.4"
+async-trait = "0.1.89"
+directories = "6.0.0"
+rust-mcp-sdk = { version = "0.7.0", default-features = false, features = [
+    "macros",
+    "stdio",
+    "server",
+    "2025_06_18"
+] }
 serde = "1.0.219"
 serde_json = "1.0.143"
 tokio = { version = "1.47.1", features = ["io-std", "rt-multi-thread"] }
 tracing = "0.1.41"
-tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
+tracing-appender = "0.2.3"
+tracing-subscriber = { version = "0.3.20", features = ["ansi", "env-filter", "json"] }
 zbus = "5.10.0"
 zvariant = "5.7.0"

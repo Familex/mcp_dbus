@@ -1,182 +1,23 @@
-use rmcp::ErrorData;
-use rmcp::handler::server::{ServerHandler, wrapper::Parameters};
-use rmcp::model::{CallToolResult, Content, Implementation, ServerCapabilities, ServerInfo};
-use rmcp::{handler::server::router::tool::ToolRouter, tool, tool_handler, tool_router};
-use schemars::JsonSchema;
-use serde;
+pub mod handler;
+mod tools;
+
+use anyhow::Error;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::str::FromStr;
-use zbus;
-use zbus::connection::Connection;
 use zvariant::{ObjectPath, Signature, Structure, StructureBuilder, Value};
 
-#[derive(Clone, serde::Deserialize, JsonSchema)]
-pub struct CallMethodRequest {
-    /// The D-Bus service name.
-    service: String,
-    /// The D-Bus object path.
-    object_path: String,
-    /// The D-Bus interface name.
-    interface: String,
-    /// The D-Bus method name.
-    method: String,
-    /// The D-Bus method arguments.
-    ///
-    /// Arguments are specified as strings in the format `"type:value"`.
-    /// For example, `"string:hello"`, `"array:string:hello,world"`,
-    /// `"dict:string:string:key1,value1,key2,value2"`, or
-    /// `"variant:string:hello"`.
-    args: Vec<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct DBusClient {
-    tool_router: ToolRouter<Self>,
-}
-
-#[tool_router]
-impl DBusClient {
-    pub fn new() -> Self {
-        Self {
-            tool_router: Self::tool_router(),
-        }
-    }
-
-    #[tool(description = "Call a D-Bus method.")]
-    pub async fn call_method(
-        &self,
-        params: Parameters<CallMethodRequest>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let request = params.0;
-
-        // Open a connection.
-        let connection = Connection::system().await.map_err(|e| {
-            tracing::error!(error = e.to_string(), "Failed to connect to D-Bus");
-            ErrorData::internal_error(
-                "Failed to connect to D-Bus",
-                Some(serde_json::Value::String(e.to_string())),
-            )
-        })?;
-
-        // Parse the body from the arguments.
-        let span = tracing::span!(tracing::Level::TRACE, "build_body");
-        let _enter = span.enter();
-        let body_args = request
-            .args
-            .iter()
-            .map(|a| a.as_str())
-            .collect::<Vec<&str>>();
-        let body = if body_args.is_empty() {
-            None
-        } else {
-            Some(build_body(body_args)?)
-        };
-        drop(_enter);
-
-        let result = if let Some(ref body) = body {
-            let span = tracing::span!(tracing::Level::TRACE, "call_method_with_body");
-            let _enter = span.enter();
-            let result = connection
-                .call_method(
-                    Some(request.service.as_str()),
-                    request.object_path.as_str(),
-                    Some(request.interface.as_str()),
-                    request.method.as_str(),
-                    body,
-                )
-                .await
-                .map_err(|e| {
-                    tracing::error!(error = e.to_string(), "Failed to call method");
-                    ErrorData::internal_error(
-                        "Failed to call method",
-                        Some(serde_json::Value::String(e.to_string())),
-                    )
-                })?;
-            drop(_enter);
-            result
-        } else {
-            let span = tracing::span!(tracing::Level::TRACE, "call_method_without_body");
-            let _enter = span.enter();
-            let result = connection
-                .call_method(
-                    Some(request.service.as_str()),
-                    request.object_path.as_str(),
-                    Some(request.interface.as_str()),
-                    request.method.as_str(),
-                    &(),
-                )
-                .await
-                .map_err(|e| {
-                    tracing::error!(error = e.to_string(), "Failed to call method");
-                    ErrorData::internal_error(
-                        "Failed to call method",
-                        Some(serde_json::Value::String(e.to_string())),
-                    )
-                })?;
-            drop(_enter);
-            result
-        };
-
-        // Unpack the result body.
-        let span = tracing::span!(tracing::Level::TRACE, "deserialize_result_body");
-        let _enter = span.enter();
-        let result_body = result.body().clone();
-        let response = result_body.deserialize::<Structure>().map_err(|e| {
-            tracing::error!(error = e.to_string(), "Failed to deserialize response");
-            ErrorData::internal_error(
-                "Failed to deserialize response",
-                Some(serde_json::Value::String(e.to_string())),
-            )
-        })?;
-        drop(_enter);
-
-        // Convert the response to a JSON object.
-        let span = tracing::span!(tracing::Level::TRACE, "convert_response_to_json");
-        let _enter = span.enter();
-        let response_json = serde_json::to_value(&response.fields()[0]).map_err(|e| {
-            tracing::error!(error = e.to_string(), "Failed to convert response to JSON");
-            ErrorData::internal_error(
-                "Failed to convert response to JSON",
-                Some(serde_json::Value::String(e.to_string())),
-            )
-        })?;
-        drop(_enter);
-
-        Ok(CallToolResult::success(vec![Content::text(
-            response_json.to_string(),
-        )]))
-    }
-}
-
-#[tool_handler]
-impl ServerHandler for DBusClient {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo {
-            server_info: Implementation::from_build_env(),
-            instructions: Some("Use this tool to call methods on D-Bus services. For example, invoke a method like 'GetProperty' or 'CallWithArgs' on a specified service. Ensure the service name, object path, interface, and method name are provided, and include any required arguments in the call.".into()),
-            capabilities: ServerCapabilities::builder().enable_tools().build(),
-            ..Default::default()
-        }
-    }
-}
-
 // Parse a string to a value of type T.
-fn from_str<T>(v: &str) -> Result<T, ErrorData>
+fn from_str<T>(v: &str) -> Result<T, Error>
 where
     T: FromStr,
     <T as FromStr>::Err: std::fmt::Display,
 {
-    T::from_str(v).map_err(|e| {
-        ErrorData::internal_error(
-            "Failed to parse string to value",
-            Some(serde_json::Value::String(e.to_string())),
-        )
-    })
+    T::from_str(v).map_err(|e| anyhow::anyhow!("{}", e))
 }
 
 // Build a dictionary from a list of key-value pairs.
-fn build_dict<K, V>(pairs: Vec<&str>) -> Result<HashMap<K, V>, ErrorData>
+fn build_dict<K, V>(pairs: Vec<&str>) -> Result<HashMap<K, V>, Error>
 where
     K: FromStr + Eq + Hash,
     V: FromStr,
@@ -185,25 +26,15 @@ where
 {
     let mut dict = HashMap::new();
     for chunk in pairs.chunks(2) {
-        let k = from_str::<K>(chunk[0]).map_err(|e| {
-            ErrorData::internal_error(
-                "Failed to parse string to key",
-                Some(serde_json::Value::String(e.to_string())),
-            )
-        })?;
-        let v = from_str::<V>(&chunk[1]).map_err(|e| {
-            ErrorData::internal_error(
-                "Failed to parse string to value",
-                Some(serde_json::Value::String(e.to_string())),
-            )
-        })?;
+        let k = from_str::<K>(chunk[0])?;
+        let v = from_str::<V>(&chunk[1])?;
         dict.insert(k, v);
     }
     Ok(dict)
 }
 
 // Build a variant value from type and value strings.
-fn build_variant(type_name: &str, value: &str) -> Result<Value<'static>, ErrorData> {
+fn build_variant(type_name: &str, value: &str) -> Result<Value<'static>, Error> {
     match type_name {
         "int32" => Ok(Value::I32(from_str::<i32>(value)?)),
         "uint32" => Ok(Value::U32(from_str::<u32>(value)?)),
@@ -216,34 +47,23 @@ fn build_variant(type_name: &str, value: &str) -> Result<Value<'static>, ErrorDa
         "boolean" | "bool" => Ok(Value::Bool(from_str::<bool>(value)?)),
         "string" => Ok(Value::Str(value.to_string().into())),
         "signature" => {
-            let sig = Signature::try_from(value).map_err(|e| {
-                ErrorData::internal_error(
-                    "Invalid signature",
-                    Some(serde_json::Value::String(e.to_string())),
-                )
-            })?;
+            let sig = Signature::try_from(value)
+                .map_err(|e| anyhow::anyhow!("Invalid signature: {}", e))?;
             Ok(Value::Signature(sig))
         }
         "objpath" => {
-            let obj_path = ObjectPath::try_from(value.to_string()).map_err(|e| {
-                ErrorData::internal_error(
-                    "Invalid object path",
-                    Some(serde_json::Value::String(e.to_string())),
-                )
-            })?;
+            let obj_path = ObjectPath::try_from(value.to_string())
+                .map_err(|e| anyhow::anyhow!("Invalid object path: {}", e))?;
             Ok(Value::ObjectPath(obj_path))
         }
-        _ => Err(ErrorData::internal_error(
-            format!("Unsupported variant type: {}", type_name),
-            None,
-        )),
+        _ => Err(anyhow::anyhow!("Unsupported variant type: {}", type_name)),
     }
 }
 
 // Build a message body, parsing values from the arguments. Arguments encode the
 // type of the value into the string itself in the format "type:value". All
 // basic types are supported, as well as arrays of basic types.
-fn build_body(args: Vec<&str>) -> Result<Structure<'static>, ErrorData> {
+fn build_body(args: Vec<&str>) -> Result<Structure<'static>, Error> {
     let mut builder = StructureBuilder::new();
 
     for arg in args {
@@ -282,21 +102,16 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, ErrorData> {
                 builder = builder.add_field(from_str::<bool>(value)?);
             }
             "signature" => {
-                builder = builder.add_field(Signature::try_from(value).map_err(|e| {
-                    ErrorData::internal_error(
-                        "Invalid signature",
-                        Some(serde_json::Value::String(e.to_string())),
-                    )
-                })?)
+                builder = builder.add_field(
+                    Signature::try_from(value)
+                        .map_err(|e| anyhow::anyhow!("Invalid signature: {}", e))?,
+                )
             }
             "objpath" => {
-                builder =
-                    builder.add_field(ObjectPath::try_from(value.to_string()).map_err(|e| {
-                        ErrorData::internal_error(
-                            "Invalid object path",
-                            Some(serde_json::Value::String(e.to_string())),
-                        )
-                    })?)
+                builder = builder.add_field(
+                    ObjectPath::try_from(value.to_string())
+                        .map_err(|e| anyhow::anyhow!("Invalid object path: {}", e))?,
+                )
             }
             "string" => {
                 builder = builder.add_field(value.to_string());
@@ -305,12 +120,9 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, ErrorData> {
                 let (variant_type, variant_value) = {
                     let splits = value.splitn(2, ':').collect::<Vec<&str>>();
                     if splits.len() != 2 {
-                        return Err(ErrorData::internal_error(
-                            format!(
-                                "Invalid variant format '{}': expected format: variant:<type>:<value>",
-                                value
-                            ),
-                            None,
+                        return Err(anyhow::anyhow!(
+                            "Invalid variant format '{}': expected format: variant:<type>:<value>",
+                            value
                         ));
                     }
                     (splits[0], splits[1])
@@ -323,12 +135,9 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, ErrorData> {
                 let (element_type, values) = {
                     let splits = value.splitn(2, ':').collect::<Vec<&str>>();
                     if splits.len() != 2 {
-                        return Err(ErrorData::internal_error(
-                            format!(
-                                "Invalid array type '{}': expected format: array:<element_type>:<comma_separated_values>",
-                                value
-                            ),
-                            None,
+                        return Err(anyhow::anyhow!(
+                            "Invalid array type '{}': expected format: array:<element_type>:<comma_separated_values>",
+                            value
                         ));
                     }
                     (splits[0], splits[1].split(',').collect::<Vec<&str>>())
@@ -336,47 +145,47 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, ErrorData> {
 
                 match element_type {
                     "int32" => {
-                        let array: Result<Vec<i32>, ErrorData> =
+                        let array: Result<Vec<i32>, Error> =
                             values.iter().map(|v| from_str::<i32>(v.trim())).collect();
                         builder = builder.add_field(array?);
                     }
                     "uint32" => {
-                        let array: Result<Vec<u32>, ErrorData> =
+                        let array: Result<Vec<u32>, Error> =
                             values.iter().map(|v| from_str::<u32>(v.trim())).collect();
                         builder = builder.add_field(array?);
                     }
                     "int64" => {
-                        let array: Result<Vec<i64>, ErrorData> =
+                        let array: Result<Vec<i64>, Error> =
                             values.iter().map(|v| from_str::<i64>(v.trim())).collect();
                         builder = builder.add_field(array?);
                     }
                     "uint64" => {
-                        let array: Result<Vec<u64>, ErrorData> =
+                        let array: Result<Vec<u64>, Error> =
                             values.iter().map(|v| from_str::<u64>(v.trim())).collect();
                         builder = builder.add_field(array?);
                     }
                     "int16" => {
-                        let array: Result<Vec<i16>, ErrorData> =
+                        let array: Result<Vec<i16>, Error> =
                             values.iter().map(|v| from_str::<i16>(v.trim())).collect();
                         builder = builder.add_field(array?);
                     }
                     "uint16" => {
-                        let array: Result<Vec<u16>, ErrorData> =
+                        let array: Result<Vec<u16>, Error> =
                             values.iter().map(|v| from_str::<u16>(v.trim())).collect();
                         builder = builder.add_field(array?);
                     }
                     "byte" => {
-                        let array: Result<Vec<u8>, ErrorData> =
+                        let array: Result<Vec<u8>, Error> =
                             values.iter().map(|v| from_str::<u8>(v.trim())).collect();
                         builder = builder.add_field(array?);
                     }
                     "double" => {
-                        let array: Result<Vec<f64>, ErrorData> =
+                        let array: Result<Vec<f64>, Error> =
                             values.iter().map(|v| from_str::<f64>(v.trim())).collect();
                         builder = builder.add_field(array?);
                     }
                     "boolean" | "bool" => {
-                        let array: Result<Vec<bool>, ErrorData> =
+                        let array: Result<Vec<bool>, Error> =
                             values.iter().map(|v| from_str::<bool>(v.trim())).collect();
                         builder = builder.add_field(array?);
                     }
@@ -386,33 +195,25 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, ErrorData> {
                         builder = builder.add_field(array);
                     }
                     "objpath" => {
-                        let array: Result<Vec<ObjectPath>, ErrorData> = values
+                        let array: Result<Vec<ObjectPath>, Error> = values
                             .iter()
                             .map(|v| {
                                 ObjectPath::try_from(v.trim().to_string()).map_err(|e| {
-                                    ErrorData::internal_error(
-                                        format!("Invalid object path array value: {}", e),
-                                        None,
-                                    )
+                                    anyhow::anyhow!("Invalid object path array value: {}", e)
                                 })
                             })
                             .collect();
-                        builder = builder.add_field(array.map_err(|e| {
-                            ErrorData::internal_error(
-                                format!("Invalid object path array value: {}", e),
-                                None,
-                            )
-                        })?);
+                        builder = builder.add_field(array?);
                     }
                     "signature" => {
-                        let array: Result<Vec<Signature>, ErrorData> = values
+                        let array: Result<Vec<Signature>, Error> = values
                             .iter()
                             .map(|v| from_str::<Signature>(v.trim()))
                             .collect();
                         builder = builder.add_field(array?);
                     }
                     "variant" => {
-                        let array: Result<Vec<Value<'static>>, ErrorData> = values
+                        let array: Result<Vec<Value<'static>>, Error> = values
                             .iter()
                             .map(|v| {
                                 let (variant_type, variant_value) = {
@@ -426,9 +227,9 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, ErrorData> {
                         builder = builder.add_field(array?);
                     }
                     _ => {
-                        return Err(ErrorData::internal_error(
-                            format!("Unsupported array element type: {}", element_type),
-                            None,
+                        return Err(anyhow::anyhow!(
+                            "Unsupported array element type: {}",
+                            element_type
                         ));
                     }
                 }
@@ -437,12 +238,9 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, ErrorData> {
                 let (key_type, value_type, pairs) = {
                     let splits = value.splitn(3, ':').collect::<Vec<&str>>();
                     if splits.len() != 3 {
-                        return Err(ErrorData::internal_error(
-                            format!(
-                                "Invalid dictionary type '{}': expected format: dict:<key_type>:<value_type>:<comma_separated_pairs>",
-                                value
-                            ),
-                            None,
+                        return Err(anyhow::anyhow!(
+                            "Invalid dictionary type '{}': expected format: dict:<key_type>:<value_type>:<comma_separated_pairs>",
+                            value
                         ));
                     }
                     (
@@ -458,12 +256,9 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, ErrorData> {
                 // Length of pairs should be even; an odd number of pairs
                 // indicates a malformed dictionary.
                 if pairs.len() % 2 != 0 {
-                    return Err(ErrorData::internal_error(
-                        format!(
-                            "Invalid dictionary type '{}': expected even number of pairs",
-                            value
-                        ),
-                        None,
+                    return Err(anyhow::anyhow!(
+                        "Invalid dictionary type '{}': expected even number of pairs",
+                        value
                     ));
                 }
 
@@ -520,31 +315,23 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, ErrorData> {
                         builder = builder.add_field(dict);
                     }
                     _ => {
-                        return Err(ErrorData::internal_error(
-                            format!(
-                                "Unsupported dictionary key-value type combination: {}:{}",
-                                key_type, value_type
-                            ),
-                            None,
+                        return Err(anyhow::anyhow!(
+                            "Unsupported dictionary key-value type combination: {}:{}",
+                            key_type,
+                            value_type
                         ));
                     }
                 }
             }
             _ => {
-                return Err(ErrorData::internal_error(
-                    format!("Unsupported type: {}", type_name),
-                    None,
-                ));
+                return Err(anyhow::anyhow!("Unsupported type: {}", type_name));
             }
         };
     }
 
-    Ok(builder.build().map_err(|e| {
-        ErrorData::internal_error(
-            "Failed to build message body",
-            Some(serde_json::Value::String(e.to_string())),
-        )
-    })?)
+    builder
+        .build()
+        .map_err(|e| anyhow::anyhow!("Failed to build message body: {}", e))
 }
 
 #[cfg(test)]
