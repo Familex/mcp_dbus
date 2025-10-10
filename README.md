@@ -114,7 +114,7 @@ Arguments are specified as strings in the format `"type:value"`:
 #### Basic Types
 - `"string:hello"` - String value
 - `"int32:42"` - 32-bit integer
-- `"uint32:42"` - 32-bit unsigned integer  
+- `"uint32:42"` - 32-bit unsigned integer
 - `"int64:1234567890"` - 64-bit integer
 - `"boolean:true"` - Boolean value
 - `"double:3.14"` - Double precision float
@@ -238,5 +238,5 @@ or pull requests.
 
 ## Repository
 
-- **Source**: https://github.com/subpop/mcp-dbus
-- **Issues**: https://github.com/subpop/mcp-dbus/issues
+- **Source**: https://github.com/subpop/mcp_dbus
+- **Issues**: https://github.com/subpop/mcp_dbus/issues
