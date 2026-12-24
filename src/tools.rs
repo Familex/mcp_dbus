@@ -1,13 +1,15 @@
 use rust_mcp_sdk::{
     macros::{JsonSchema, mcp_tool},
-    schema::{CallToolResult, TextContent, schema_utils::CallToolError},
+    schema::{CallToolResult, TextContent, Tool, schema_utils::CallToolError},
     tool_box,
 };
 use zbus::{Connection, Structure};
 
+use crate::Bus;
+
 #[mcp_tool(
     name = "call_dbus_method",
-    description = "Call a method on the system D-Bus",
+    description = "Call a method on the session or system D-Bus",
     title = "Call D-Bus Method"
 )]
 #[derive(Debug, serde::Deserialize, serde::Serialize, JsonSchema)]
@@ -20,6 +22,8 @@ pub struct DBusMethod {
     interface: String,
     /// The D-Bus method name.
     method: String,
+    /// The D-Bus bus to use: "session" or "system".
+    bus: Option<String>,
     /// The D-Bus method arguments.
     ///
     /// Arguments are specified as strings in the format `"type:value"`.
@@ -29,16 +33,50 @@ pub struct DBusMethod {
     args: Vec<String>,
 }
 
+fn resolve_bus(server_bus: Option<Bus>, requested: Option<&str>) -> Result<Bus, String> {
+    match (server_bus, requested) {
+        (Some(locked), None) => Ok(locked),
+        (Some(locked), Some(requested)) => {
+            let requested = Bus::from_name(requested)?;
+            if requested != locked {
+                return Err(format!(
+                    "This server is locked to the {} D-Bus; cannot use the {} D-Bus",
+                    locked.name(),
+                    requested.name()
+                ));
+            }
+            Ok(locked)
+        }
+        (None, Some(requested)) => Bus::from_name(requested),
+        (None, None) => {
+            Err("Missing required 'bus' argument: expected 'session' or 'system'".to_string())
+        }
+    }
+}
+
 impl DBusMethod {
     #[tracing::instrument(skip(self))]
-    pub async fn call_tool(&self) -> Result<CallToolResult, CallToolError> {
+    pub async fn call_tool(
+        &self,
+        server_bus: Option<Bus>,
+    ) -> Result<CallToolResult, CallToolError> {
         let _span = tracing::span!(tracing::Level::TRACE, "call_dbus_method",);
         let _enter = _span.enter();
 
         // Open a connection.
-        let connection = Connection::system().await.map_err(|e| {
-            tracing::error!(error = e.to_string(), "Failed to connect to D-Bus");
-            CallToolError::from_message(format!("Failed to connect to D-Bus: {}", e))
+        let bus =
+            resolve_bus(server_bus, self.bus.as_deref()).map_err(CallToolError::from_message)?;
+        let connection = match bus {
+            Bus::Session => Connection::session().await,
+            Bus::System => Connection::system().await,
+        }
+        .map_err(|e| {
+            tracing::error!(
+                error = e.to_string(),
+                bus = bus.name(),
+                "Failed to connect to D-Bus"
+            );
+            CallToolError::from_message(format!("Failed to connect to {} D-Bus: {}", bus.name(), e))
         })?;
 
         // Parse the body from the arguments.
@@ -139,6 +177,39 @@ fn serialize_response(response: &Structure) -> Result<serde_json::Value, serde_j
 
 tool_box!(DBusTools, [DBusMethod]);
 
+impl DBusTools {
+    pub fn tools_for_bus(bus: Option<Bus>) -> Vec<Tool> {
+        let mut tools = Self::tools();
+        for tool in &mut tools {
+            match bus {
+                Some(bus) => {
+                    tool.description = Some(format!("Call a method on the {} D-Bus", bus.name()));
+                    if let Some(properties) = tool.input_schema.properties.as_mut() {
+                        properties.remove("bus");
+                    }
+                    tool.input_schema.required.retain(|name| name != "bus");
+                }
+                None => {
+                    tool.description = Some(
+                        "Call a method on the D-Bus selected by the required bus argument \
+                         (\"session\" or \"system\")"
+                            .to_string(),
+                    );
+                    if let Some(properties) = tool.input_schema.properties.as_mut()
+                        && let Some(bus) = properties.get_mut("bus")
+                    {
+                        bus.remove("nullable");
+                    }
+                    if !tool.input_schema.required.iter().any(|name| name == "bus") {
+                        tool.input_schema.required.push("bus".to_string());
+                    }
+                }
+            }
+        }
+        tools
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +240,83 @@ mod tests {
                 {"signature": "i", "value": 42}
             ])
         );
+    }
+
+    #[test]
+    fn test_bus_accepts_session_and_system() {
+        assert_eq!(Bus::from_name("session"), Ok(Bus::Session));
+        assert_eq!(Bus::from_name("system"), Ok(Bus::System));
+    }
+
+    #[test]
+    fn test_bus_rejects_unknown_value() {
+        assert!(Bus::from_name("bogus").is_err());
+    }
+
+    #[test]
+    fn test_resolve_bus_without_server_lock() {
+        assert!(resolve_bus(None, None).is_err());
+        assert_eq!(resolve_bus(None, Some("session")), Ok(Bus::Session));
+        assert_eq!(resolve_bus(None, Some("system")), Ok(Bus::System));
+    }
+
+    #[test]
+    fn test_resolve_bus_uses_locked_bus() {
+        assert_eq!(resolve_bus(Some(Bus::Session), None), Ok(Bus::Session));
+        assert_eq!(resolve_bus(Some(Bus::System), None), Ok(Bus::System));
+        assert_eq!(
+            resolve_bus(Some(Bus::Session), Some("session")),
+            Ok(Bus::Session)
+        );
+        assert_eq!(
+            resolve_bus(Some(Bus::System), Some("system")),
+            Ok(Bus::System)
+        );
+    }
+
+    #[test]
+    fn test_resolve_bus_rejects_mismatch_when_locked() {
+        assert!(resolve_bus(Some(Bus::Session), Some("system")).is_err());
+        assert!(resolve_bus(Some(Bus::System), Some("session")).is_err());
+    }
+
+    #[test]
+    fn test_tools_for_bus_requires_bus_when_unlocked() {
+        let tools = DBusTools::tools_for_bus(None);
+        let tool = &tools[0];
+        assert!(
+            tool.input_schema
+                .properties
+                .as_ref()
+                .unwrap()
+                .contains_key("bus")
+        );
+        assert!(tool.input_schema.required.iter().any(|name| name == "bus"));
+        assert!(
+            tool.description
+                .as_deref()
+                .unwrap()
+                .contains("required bus argument")
+        );
+        assert!(!tool.input_schema.properties.as_ref().unwrap()["bus"].contains_key("nullable"));
+    }
+
+    #[test]
+    fn test_tools_for_bus_hides_bus_when_locked() {
+        for bus in [Bus::Session, Bus::System] {
+            let tools = DBusTools::tools_for_bus(Some(bus));
+            let tool = &tools[0];
+            assert!(
+                !tool
+                    .input_schema
+                    .properties
+                    .as_ref()
+                    .unwrap()
+                    .contains_key("bus")
+            );
+            assert!(!tool.input_schema.required.iter().any(|name| name == "bus"));
+            let expected = format!("Call a method on the {} D-Bus", bus.name());
+            assert_eq!(tool.description.as_deref(), Some(expected.as_str()));
+        }
     }
 }

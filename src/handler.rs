@@ -6,9 +6,18 @@ use rust_mcp_sdk::schema::{
 use rust_mcp_sdk::{McpServer, mcp_server::ServerHandler};
 use std::sync::Arc;
 
+use crate::Bus;
 use crate::tools::DBusTools;
 
-pub struct DBusHandler;
+pub struct DBusHandler {
+    bus: Option<Bus>,
+}
+
+impl DBusHandler {
+    pub fn new(bus: Option<Bus>) -> Self {
+        Self { bus }
+    }
+}
 
 #[async_trait]
 impl ServerHandler for DBusHandler {
@@ -21,7 +30,7 @@ impl ServerHandler for DBusHandler {
         Ok(ListToolsResult {
             meta: None,
             next_cursor: None,
-            tools: DBusTools::tools(),
+            tools: DBusTools::tools_for_bus(self.bus),
         })
     }
 
@@ -34,7 +43,7 @@ impl ServerHandler for DBusHandler {
         let params = DBusTools::try_from(request.params).map_err(CallToolError::new)?;
 
         match params {
-            DBusTools::DBusMethod(tool) => tool.call_tool().await,
+            DBusTools::DBusMethod(tool) => tool.call_tool(self.bus).await,
         }
     }
 }

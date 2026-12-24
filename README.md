@@ -7,8 +7,8 @@ communication system.
 
 D-Bus is a message bus system used for inter-process communication on Linux
 systems. This MCP server allows AI assistants to call methods on D-Bus services,
-enabling interaction with system services, desktop applications, and other
-D-Bus-enabled software.
+enabling interaction with desktop applications, session services, system
+services, and other D-Bus-enabled software.
 
 ## Features
 
@@ -21,7 +21,7 @@ D-Bus-enabled software.
   - Arrays of basic types
   - Dictionaries with string keys
   - Signatures
-- **System Bus Access**: Connects to the system D-Bus for system service interaction
+- **Session/System Bus Access**: Connects to D-Bus and enables IPC usage
 - **JSON Response Format**: Returns D-Bus method results as JSON for easy consumption
 
 ## Installation
@@ -30,7 +30,7 @@ D-Bus-enabled software.
 
 - Rust (latest stable version)
 - Linux system with D-Bus
-- Access to system D-Bus (may require appropriate permissions)
+- Access to the D-Bus you intend to use (session and/or system)
 
 ### Building from Source
 
@@ -55,6 +55,14 @@ cargo install --git https://github.com/Familex/mcp_dbus.git
 
 ## Configuration
 
+### Bus Selection
+
+By default, `bus` is a required tool argument and every call must choose
+`"session"` or `"system"`. To lock a server to one bus, pass `--session` or
+`--system` in the `args` array; the flags are mutually exclusive and the `bus`
+argument is omitted from the tool schema when locked. For example,
+`"args": ["--session"]`.
+
 ### Claude Desktop
 
 Add the following to your Claude Desktop configuration file:
@@ -66,9 +74,13 @@ Add the following to your Claude Desktop configuration file:
 ```json
 {
   "mcpServers": {
-    "dbus": {
+    "dbus_system": {
       "command": "/path/to/mcp_dbus",
-      "args": []
+      "args": ["--system"]
+    },
+    "dbus_session": {
+      "command": "/path/to/mcp_dbus",
+      "args": ["--session"]
     }
   }
 }
@@ -84,9 +96,13 @@ settings:
 ```json
 {
   "mcp.servers": {
-    "dbus": {
+    "dbus_system": {
       "command": "/path/to/mcp_dbus",
-      "args": []
+      "args": ["--system"]
+    },
+    "dbus_session": {
+      "command": "/path/to/mcp_dbus",
+      "args": ["--session"]
     }
   }
 }
@@ -96,7 +112,7 @@ settings:
 
 Once configured, the server provides the following tool to MCP clients:
 
-### `call_method`
+### `call_dbus_method`
 
 Calls a method on a D-Bus service.
 
@@ -105,6 +121,8 @@ Calls a method on a D-Bus service.
 - `object_path`: The D-Bus object path (e.g., `"/org/freedesktop/systemd1"`)
 - `interface`: The D-Bus interface name (e.g., `"org.freedesktop.systemd1.Manager"`)
 - `method`: The method name to call (e.g., `"ListUnits"`)
+- `bus`: Bus to use: `"session"` or `"system"`. Required unless the server is
+  locked to a bus; omitted from the schema on locked servers
 - `args`: Array of arguments in the format `"type:value"`
 
 ### Argument Format
@@ -144,6 +162,7 @@ Here are some example D-Bus method calls you can make through the MCP client:
   "object_path": "/org/freedesktop/systemd1",
   "interface": "org.freedesktop.systemd1.Manager",
   "method": "ListUnits",
+  "bus": "system",
   "args": []
 }
 ```
@@ -155,6 +174,7 @@ Here are some example D-Bus method calls you can make through the MCP client:
   "object_path": "/org/freedesktop/hostname1",
   "interface": "org.freedesktop.DBus.Properties",
   "method": "Get",
+  "bus": "system",
   "args": [
     "string:org.freedesktop.hostname1",
     "string:Hostname"
@@ -169,6 +189,7 @@ Here are some example D-Bus method calls you can make through the MCP client:
   "object_path": "/org/freedesktop/Notifications",
   "interface": "org.freedesktop.Notifications",
   "method": "Notify",
+  "bus": "session",
   "args": [
     "string:mcp-dbus",
     "uint32:0",
@@ -196,13 +217,16 @@ Here are some commonly available D-Bus services you can interact with:
 Use tools like [D-Spy](https://flathub.org/en/apps/org.gnome.dspy) or `busctl`
 to explore available services and their methods.
 
+System services such as systemd and NetworkManager live on the system bus;
+desktop services such as Notifications live on the session bus.
+
 ## Troubleshooting
 
 ### Permission Issues
 
 If you encounter permission errors:
 
-1. Ensure your user has access to the system D-Bus
+1. Ensure your user has access to the system/session D-Bus
 2. Some operations may require elevated privileges
 3. Check D-Bus service policies in `/etc/dbus-1/system.d/`
 
