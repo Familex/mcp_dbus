@@ -27,7 +27,7 @@ where
     let mut dict = HashMap::new();
     for chunk in pairs.chunks(2) {
         let k = from_str::<K>(chunk[0])?;
-        let v = from_str::<V>(&chunk[1])?;
+        let v = from_str::<V>(chunk[1])?;
         dict.insert(k, v);
     }
     Ok(dict)
@@ -67,10 +67,12 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, Error> {
     let mut builder = StructureBuilder::new();
 
     for arg in args {
-        let (type_name, value) = {
-            let splits = arg.splitn(2, ':').collect::<Vec<&str>>();
-            (splits[0], splits[1])
-        };
+        let (type_name, value) = arg.split_once(':').ok_or_else(|| {
+            anyhow::anyhow!(
+                "Invalid argument '{}': expected format: <type>:<value>",
+                arg
+            )
+        })?;
 
         match type_name {
             // Basic types
@@ -216,10 +218,13 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, Error> {
                         let array: Result<Vec<Value<'static>>, Error> = values
                             .iter()
                             .map(|v| {
-                                let (variant_type, variant_value) = {
-                                    let splits = v.splitn(2, ':').collect::<Vec<&str>>();
-                                    (splits[0], splits[1])
-                                };
+                                let (variant_type, variant_value) =
+                                    v.split_once(':').ok_or_else(|| {
+                                        anyhow::anyhow!(
+                                            "Invalid variant format '{}': expected format: <type>:<value>",
+                                            v
+                                        )
+                                    })?;
                                 let variant_value = build_variant(variant_type, variant_value)?;
                                 Ok(variant_value)
                             })
@@ -298,10 +303,13 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, Error> {
                         let mut dict: HashMap<String, Value<'static>> = HashMap::new();
                         for chunk in pairs.chunks(2) {
                             let (key, variant_type, variant_value) = {
-                                let (variant_type, variant_value) = {
-                                    let splits = chunk[1].splitn(2, ':').collect::<Vec<&str>>();
-                                    (splits[0], splits[1])
-                                };
+                                let (variant_type, variant_value) =
+                                    chunk[1].split_once(':').ok_or_else(|| {
+                                        anyhow::anyhow!(
+                                            "Invalid variant format '{}': expected format: <type>:<value>",
+                                            chunk[1]
+                                        )
+                                    })?;
                                 (
                                     chunk[0].trim_matches('"'),
                                     variant_type.trim_matches('"'),
@@ -655,5 +663,35 @@ mod tests {
         let args = vec!["variant:float:3.14"];
         let result = build_body(args);
         assert!(result.is_err(), "Variant with unsupported type should fail");
+    }
+
+    #[test]
+    fn test_argument_missing_type_separator() {
+        let args = vec!["string"];
+        let result = build_body(args);
+        assert!(
+            result.is_err(),
+            "Argument without a type separator should fail"
+        );
+    }
+
+    #[test]
+    fn test_variant_array_missing_type_separator() {
+        let args = vec!["array:variant:string"];
+        let result = build_body(args);
+        assert!(
+            result.is_err(),
+            "Variant array element without a type separator should fail"
+        );
+    }
+
+    #[test]
+    fn test_dictionary_variant_missing_type_separator() {
+        let args = vec!["dict:string:variant:\"name\",\"string\""];
+        let result = build_body(args);
+        assert!(
+            result.is_err(),
+            "Variant dictionary value without a type separator should fail"
+        );
     }
 }
