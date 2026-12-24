@@ -1,9 +1,10 @@
 use async_trait::async_trait;
 use rust_mcp_sdk::schema::schema_utils::CallToolError;
 use rust_mcp_sdk::schema::{
-    CallToolRequest, CallToolResult, ListToolsRequest, ListToolsResult, RpcError,
+    CallToolRequestParams, ListToolsResult, ListToolsResultCacheScope, PaginatedRequestParams,
+    RpcError, ServerResult,
 };
-use rust_mcp_sdk::{McpServer, mcp_server::ServerHandler};
+use rust_mcp_sdk::{McpServer, RequestContext, mcp_server::ServerHandler};
 use std::sync::Arc;
 
 use crate::Bus;
@@ -24,26 +25,31 @@ impl ServerHandler for DBusHandler {
     /// Handle list tool requests
     async fn handle_list_tools_request(
         &self,
-        _: ListToolsRequest,
+        _: Option<PaginatedRequestParams>,
+        _: &RequestContext,
         _: Arc<dyn McpServer>,
     ) -> std::result::Result<ListToolsResult, RpcError> {
         Ok(ListToolsResult {
+            cache_scope: ListToolsResultCacheScope::Private,
             meta: None,
             next_cursor: None,
+            result_type: "complete".to_string(),
             tools: DBusTools::tools_for_bus(self.bus),
+            ttl_ms: 0,
         })
     }
 
     /// Handle tool call requests
     async fn handle_call_tool_request(
         &self,
-        request: CallToolRequest,
+        params: CallToolRequestParams,
+        _: &RequestContext,
         _: Arc<dyn McpServer>,
-    ) -> std::result::Result<CallToolResult, CallToolError> {
-        let params = DBusTools::try_from(request.params).map_err(CallToolError::new)?;
+    ) -> std::result::Result<ServerResult, CallToolError> {
+        let params = DBusTools::try_from(params).map_err(CallToolError::new)?;
 
         match params {
-            DBusTools::DBusMethod(tool) => tool.call_tool(self.bus).await,
+            DBusTools::DBusMethod(tool) => tool.call_tool(self.bus).await.map(ServerResult::from),
         }
     }
 }

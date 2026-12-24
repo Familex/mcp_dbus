@@ -2,12 +2,9 @@ use anyhow::Error;
 use directories::{ProjectDirs, UserDirs};
 use mcp_dbus::{Bus, handler::DBusHandler};
 use rust_mcp_sdk::{
-    McpServer, StdioTransport, TransportOptions,
-    mcp_server::server_runtime,
-    schema::{
-        Implementation, InitializeResult, LATEST_PROTOCOL_VERSION, ServerCapabilities,
-        ServerCapabilitiesTools,
-    },
+    McpServer, ServerDetails, StdioTransport, ToMcpServerHandler, TransportOptions,
+    mcp_server::{McpServerOptions, server_runtime},
+    schema::{Implementation, ServerCapabilities, ServerCapabilitiesTools},
 };
 use std::fs::create_dir_all;
 use tracing_subscriber::{self, EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
@@ -85,11 +82,14 @@ async fn main() -> Result<(), Error> {
     tracing::info!("starting");
 
     // Define server details & capabilities
-    let server_details = InitializeResult {
+    let server_details = ServerDetails {
         server_info: Implementation {
             name: env!("CARGO_PKG_NAME").to_string(),
             title: Some("D-Bus Method invocation".to_string()),
             version: env!("CARGO_PKG_VERSION").to_string(),
+            description: Some(env!("CARGO_PKG_DESCRIPTION").to_string()),
+            icons: vec![],
+            website_url: Some(env!("CARGO_PKG_REPOSITORY").to_string()),
         },
         capabilities: ServerCapabilities {
             tools: Some(ServerCapabilitiesTools { list_changed: None }),
@@ -107,7 +107,6 @@ async fn main() -> Result<(), Error> {
             }
         })),
         meta: None,
-        protocol_version: LATEST_PROTOCOL_VERSION.to_string(),
     };
 
     // Create transport with default options
@@ -115,10 +114,15 @@ async fn main() -> Result<(), Error> {
         .map_err(|e| Error::msg(format!("{}", e)))?;
 
     // Create custom handler
-    let handler = DBusHandler::new(bus);
+    let handler = DBusHandler::new(bus).to_mcp_server_handler();
 
     // Create Server
-    let server = server_runtime::create_server(server_details, transport, handler);
+    let server = server_runtime::create_server(McpServerOptions {
+        server_details,
+        transport,
+        handler,
+        message_observer: None,
+    });
 
     // Start!
     server

@@ -184,10 +184,20 @@ impl DBusTools {
             match bus {
                 Some(bus) => {
                     tool.description = Some(format!("Call a method on the {} D-Bus", bus.name()));
-                    if let Some(properties) = tool.input_schema.properties.as_mut() {
-                        properties.remove("bus");
+                    if let Some(extra) = tool.input_schema.extra.as_mut() {
+                        if let Some(properties) = extra
+                            .get_mut("properties")
+                            .and_then(serde_json::Value::as_object_mut)
+                        {
+                            properties.remove("bus");
+                        }
+                        if let Some(required) = extra
+                            .get_mut("required")
+                            .and_then(serde_json::Value::as_array_mut)
+                        {
+                            required.retain(|value| value.as_str() != Some("bus"));
+                        }
                     }
-                    tool.input_schema.required.retain(|name| name != "bus");
                 }
                 None => {
                     tool.description = Some(
@@ -195,13 +205,28 @@ impl DBusTools {
                          (\"session\" or \"system\")"
                             .to_string(),
                     );
-                    if let Some(properties) = tool.input_schema.properties.as_mut()
-                        && let Some(bus) = properties.get_mut("bus")
-                    {
-                        bus.remove("nullable");
-                    }
-                    if !tool.input_schema.required.iter().any(|name| name == "bus") {
-                        tool.input_schema.required.push("bus".to_string());
+                    if let Some(extra) = tool.input_schema.extra.as_mut() {
+                        if let Some(properties) = extra
+                            .get_mut("properties")
+                            .and_then(serde_json::Value::as_object_mut)
+                            && let Some(bus) = properties
+                                .get_mut("bus")
+                                .and_then(serde_json::Value::as_object_mut)
+                        {
+                            bus.remove("nullable");
+                            bus.insert(
+                                "type".to_string(),
+                                serde_json::Value::String("string".to_string()),
+                            );
+                        }
+                        let required = extra
+                            .entry("required".to_string())
+                            .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+                        if let Some(required) = required.as_array_mut()
+                            && !required.iter().any(|value| value.as_str() == Some("bus"))
+                        {
+                            required.push(serde_json::Value::String("bus".to_string()));
+                        }
                     }
                 }
             }
@@ -214,6 +239,28 @@ impl DBusTools {
 mod tests {
     use super::*;
     use zbus::wire::StructureBuilder;
+
+    fn schema_properties(tool: &Tool) -> &serde_json::Map<String, serde_json::Value> {
+        tool.input_schema
+            .extra
+            .as_ref()
+            .unwrap()
+            .get("properties")
+            .unwrap()
+            .as_object()
+            .unwrap()
+    }
+
+    fn schema_required(tool: &Tool) -> &Vec<serde_json::Value> {
+        tool.input_schema
+            .extra
+            .as_ref()
+            .unwrap()
+            .get("required")
+            .unwrap()
+            .as_array()
+            .unwrap()
+    }
 
     #[test]
     fn test_serialize_response_single_field() {
@@ -284,21 +331,34 @@ mod tests {
     fn test_tools_for_bus_requires_bus_when_unlocked() {
         let tools = DBusTools::tools_for_bus(None);
         let tool = &tools[0];
+        let properties = schema_properties(tool);
+        let required = schema_required(tool);
         assert!(
-            tool.input_schema
-                .properties
-                .as_ref()
-                .unwrap()
-                .contains_key("bus")
+            properties.contains_key("bus"),
+            "unlocked schema should include the bus property"
         );
-        assert!(tool.input_schema.required.iter().any(|name| name == "bus"));
+        assert!(
+            required.iter().any(|value| value.as_str() == Some("bus")),
+            "unlocked schema should require the bus argument"
+        );
         assert!(
             tool.description
                 .as_deref()
                 .unwrap()
                 .contains("required bus argument")
         );
-        assert!(!tool.input_schema.properties.as_ref().unwrap()["bus"].contains_key("nullable"));
+        assert!(
+            !properties
+                .get("bus")
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("nullable")
+        );
+        assert_eq!(
+            properties.get("bus").unwrap().get("type").unwrap().as_str(),
+            Some("string")
+        );
     }
 
     #[test]
@@ -306,15 +366,10 @@ mod tests {
         for bus in [Bus::Session, Bus::System] {
             let tools = DBusTools::tools_for_bus(Some(bus));
             let tool = &tools[0];
-            assert!(
-                !tool
-                    .input_schema
-                    .properties
-                    .as_ref()
-                    .unwrap()
-                    .contains_key("bus")
-            );
-            assert!(!tool.input_schema.required.iter().any(|name| name == "bus"));
+            let properties = schema_properties(tool);
+            let required = schema_required(tool);
+            assert!(!properties.contains_key("bus"));
+            assert!(!required.iter().any(|value| value.as_str() == Some("bus")));
             let expected = format!("Call a method on the {} D-Bus", bus.name());
             assert_eq!(tool.description.as_deref(), Some(expected.as_str()));
         }
