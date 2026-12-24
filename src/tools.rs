@@ -101,20 +101,27 @@ impl DBusMethod {
         let _enter = span.enter();
 
         let result_body = result.body().clone();
-        let response = result_body.deserialize::<Structure>().map_err(|e| {
-            tracing::error!(error = e.to_string(), "Failed to deserialize response");
-            CallToolError::from_message(format!("Failed to deserialize response {}", e))
-        })?;
+        let response = if result_body.is_empty() {
+            None
+        } else {
+            Some(result_body.deserialize::<Structure>().map_err(|e| {
+                tracing::error!(error = e.to_string(), "Failed to deserialize response");
+                CallToolError::from_message(format!("Failed to deserialize response {}", e))
+            })?)
+        };
         drop(_enter);
 
         // Convert the response to a JSON object.
         let span = tracing::span!(tracing::Level::TRACE, "convert_response_to_json");
         let _enter = span.enter();
 
-        let response_json = serde_json::to_value(&response.fields()[0]).map_err(|e| {
-            tracing::error!(error = e.to_string(), "Failed to convert response to JSON");
-            CallToolError::from_message(format!("Failed to convert response to JSON {}", e))
-        })?;
+        let response_json = match &response {
+            Some(response) => serialize_response(response).map_err(|e| {
+                tracing::error!(error = e.to_string(), "Failed to convert response to JSON");
+                CallToolError::from_message(format!("Failed to convert response to JSON {}", e))
+            })?,
+            None => serde_json::Value::Array(Vec::new()),
+        };
         drop(_enter);
 
         Ok(CallToolResult::text_content(vec![TextContent::from(
@@ -123,4 +130,45 @@ impl DBusMethod {
     }
 }
 
+fn serialize_response(response: &Structure) -> Result<serde_json::Value, serde_json::Error> {
+    match response.fields() {
+        [] => Ok(serde_json::Value::Array(Vec::new())),
+        [field] => serde_json::to_value(field),
+        fields => serde_json::to_value(fields),
+    }
+}
+
 tool_box!(DBusTools, [DBusMethod]);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zvariant::StructureBuilder;
+
+    #[test]
+    fn test_serialize_response_single_field() {
+        let response = StructureBuilder::new().add_field("hello").build().unwrap();
+        let value = serialize_response(&response).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"signature": "s", "value": "hello"})
+        );
+    }
+
+    #[test]
+    fn test_serialize_response_multiple_fields() {
+        let response = StructureBuilder::new()
+            .add_field("hello")
+            .add_field(42i32)
+            .build()
+            .unwrap();
+        let value = serialize_response(&response).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!([
+                {"signature": "s", "value": "hello"},
+                {"signature": "i", "value": 42}
+            ])
+        );
+    }
+}
