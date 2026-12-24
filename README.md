@@ -36,7 +36,7 @@ D-Bus-enabled software.
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/subpop/mcp_dbus.git
+   git clone https://github.com/Familex/mcp_dbus.git
    cd mcp_dbus
    ```
 
@@ -50,7 +50,7 @@ D-Bus-enabled software.
 ### Installing with Cargo
 
 ```bash
-cargo install --git https://github.com/subpop/mcp_dbus.git
+cargo install --git https://github.com/Familex/mcp_dbus.git
 ```
 
 ## Configuration
@@ -228,7 +228,7 @@ cargo doc --open
 
 ## License
 
-This project is licensed under the MIT License. See the [LICENSE](LICENSE) file
+This project is licensed under the MIT License. See the [LICENSE](./LICENSE) file
 for details.
 
 ## Contributing
@@ -236,7 +236,6 @@ for details.
 Contributions are welcome! Please feel free to submit issues, feature requests,
 or pull requests.
 
-## Repository
+## Acknowledgements
 
-- **Source**: https://github.com/subpop/mcp_dbus
-- **Issues**: https://github.com/subpop/mcp_dbus/issues
+- Original repo: https://github.com/subpop/mcp_dbus
