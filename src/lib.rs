@@ -5,7 +5,8 @@ use anyhow::Error;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::str::FromStr;
-use zvariant::{ObjectPath, Signature, Structure, StructureBuilder, Value};
+use zbus::wire::StructureBuilder;
+use zbus::{ObjectPath, Signature, Structure, Variant};
 
 // Parse a string to a value of type T.
 fn from_str<T>(v: &str) -> Result<T, Error>
@@ -34,27 +35,27 @@ where
 }
 
 // Build a variant value from type and value strings.
-fn build_variant(type_name: &str, value: &str) -> Result<Value<'static>, Error> {
+fn build_variant(type_name: &str, value: &str) -> Result<Variant<'static>, Error> {
     match type_name {
-        "int32" => Ok(Value::I32(from_str::<i32>(value)?)),
-        "uint32" => Ok(Value::U32(from_str::<u32>(value)?)),
-        "int64" => Ok(Value::I64(from_str::<i64>(value)?)),
-        "uint64" => Ok(Value::U64(from_str::<u64>(value)?)),
-        "int16" => Ok(Value::I16(from_str::<i16>(value)?)),
-        "uint16" => Ok(Value::U16(from_str::<u16>(value)?)),
-        "byte" => Ok(Value::U8(from_str::<u8>(value)?)),
-        "double" => Ok(Value::F64(from_str::<f64>(value)?)),
-        "boolean" | "bool" => Ok(Value::Bool(from_str::<bool>(value)?)),
-        "string" => Ok(Value::Str(value.to_string().into())),
+        "int32" => Ok(Variant::I32(from_str::<i32>(value)?)),
+        "uint32" => Ok(Variant::U32(from_str::<u32>(value)?)),
+        "int64" => Ok(Variant::I64(from_str::<i64>(value)?)),
+        "uint64" => Ok(Variant::U64(from_str::<u64>(value)?)),
+        "int16" => Ok(Variant::I16(from_str::<i16>(value)?)),
+        "uint16" => Ok(Variant::U16(from_str::<u16>(value)?)),
+        "byte" => Ok(Variant::U8(from_str::<u8>(value)?)),
+        "double" => Ok(Variant::F64(from_str::<f64>(value)?)),
+        "boolean" | "bool" => Ok(Variant::Bool(from_str::<bool>(value)?)),
+        "string" => Ok(Variant::Str(value.to_string().into())),
         "signature" => {
             let sig = Signature::try_from(value)
                 .map_err(|e| anyhow::anyhow!("Invalid signature: {}", e))?;
-            Ok(Value::Signature(sig))
+            Ok(Variant::Signature(sig))
         }
         "objpath" => {
             let obj_path = ObjectPath::try_from(value.to_string())
                 .map_err(|e| anyhow::anyhow!("Invalid object path: {}", e))?;
-            Ok(Value::ObjectPath(obj_path))
+            Ok(Variant::ObjectPath(obj_path))
         }
         _ => Err(anyhow::anyhow!("Unsupported variant type: {}", type_name)),
     }
@@ -215,7 +216,7 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, Error> {
                         builder = builder.add_field(array?);
                     }
                     "variant" => {
-                        let array: Result<Vec<Value<'static>>, Error> = values
+                        let array: Result<Vec<Variant<'static>>, Error> = values
                             .iter()
                             .map(|v| {
                                 let (variant_type, variant_value) =
@@ -300,7 +301,7 @@ fn build_body(args: Vec<&str>) -> Result<Structure<'static>, Error> {
                         builder = builder.add_field(build_dict::<String, String>(pairs)?);
                     }
                     ("string", "variant") => {
-                        let mut dict: HashMap<String, Value<'static>> = HashMap::new();
+                        let mut dict: HashMap<String, Variant<'static>> = HashMap::new();
                         for chunk in pairs.chunks(2) {
                             let (key, variant_type, variant_value) = {
                                 let (variant_type, variant_value) =
@@ -352,7 +353,7 @@ mod tests {
         let result = build_body(args);
         assert!(result.is_ok(), "Int32 parsing should succeed: {:?}", result);
         let body = result.unwrap();
-        assert_eq!(body.fields()[0], Value::I32(42));
+        assert_eq!(body.fields()[0], Variant::I32(42));
     }
 
     #[test]
@@ -365,7 +366,7 @@ mod tests {
             result
         );
         let body = result.unwrap();
-        assert_eq!(body.fields()[0], Value::U32(42));
+        assert_eq!(body.fields()[0], Variant::U32(42));
     }
 
     #[test]
@@ -374,7 +375,7 @@ mod tests {
         let result = build_body(args);
         assert!(result.is_ok(), "Int64 parsing should succeed: {:?}", result);
         let body = result.unwrap();
-        assert_eq!(body.fields()[0], Value::I64(42));
+        assert_eq!(body.fields()[0], Variant::I64(42));
     }
 
     #[test]
@@ -387,7 +388,7 @@ mod tests {
             result
         );
         let body = result.unwrap();
-        assert_eq!(body.fields()[0], Value::U64(42));
+        assert_eq!(body.fields()[0], Variant::U64(42));
     }
 
     #[test]
@@ -396,7 +397,7 @@ mod tests {
         let result = build_body(args);
         assert!(result.is_ok(), "Int16 parsing should succeed: {:?}", result);
         let body = result.unwrap();
-        assert_eq!(body.fields()[0], Value::I16(42));
+        assert_eq!(body.fields()[0], Variant::I16(42));
     }
 
     #[test]
@@ -409,7 +410,7 @@ mod tests {
             result
         );
         let body = result.unwrap();
-        assert_eq!(body.fields()[0], Value::U16(42));
+        assert_eq!(body.fields()[0], Variant::U16(42));
     }
 
     #[test]
@@ -418,7 +419,7 @@ mod tests {
         let result = build_body(args);
         assert!(result.is_ok(), "Byte parsing should succeed: {:?}", result);
         let body = result.unwrap();
-        assert_eq!(body.fields()[0], Value::U8(42));
+        assert_eq!(body.fields()[0], Variant::U8(42));
     }
 
     #[test]
@@ -431,7 +432,7 @@ mod tests {
             result
         );
         let body = result.unwrap();
-        assert_eq!(body.fields()[0], Value::F64(42.0));
+        assert_eq!(body.fields()[0], Variant::F64(42.0));
     }
 
     #[test]
@@ -444,7 +445,7 @@ mod tests {
             result
         );
         let body = result.unwrap();
-        assert_eq!(body.fields()[0], Value::Bool(true));
+        assert_eq!(body.fields()[0], Variant::Bool(true));
     }
 
     #[test]
@@ -459,7 +460,7 @@ mod tests {
         let body = result.unwrap();
         assert_eq!(
             body.fields()[0],
-            Value::Signature(Signature::try_from("s").unwrap())
+            Variant::Signature(Signature::try_from("s").unwrap())
         );
     }
 
@@ -475,7 +476,7 @@ mod tests {
         let body = result.unwrap();
         assert_eq!(
             body.fields()[0],
-            Value::ObjectPath(ObjectPath::try_from("/org/freedesktop/systemd1").unwrap())
+            Variant::ObjectPath(ObjectPath::try_from("/org/freedesktop/systemd1").unwrap())
         );
     }
 
@@ -489,7 +490,7 @@ mod tests {
             result
         );
         let body = result.unwrap();
-        assert_eq!(body.fields()[0], Value::Str(String::from("hello").into()));
+        assert_eq!(body.fields()[0], Variant::Str(String::from("hello").into()));
     }
 
     #[test]
@@ -504,7 +505,7 @@ mod tests {
         let body = result.unwrap();
         assert_eq!(
             body.fields()[0],
-            Value::Array(zvariant::Array::from(vec!["hello", "world"])),
+            Variant::Array(zbus::Array::from(vec!["hello", "world"])),
         );
     }
 
@@ -520,7 +521,7 @@ mod tests {
         let body = result.unwrap();
         assert_eq!(
             body.fields()[0],
-            Value::Array(zvariant::Array::from(vec![
+            Variant::Array(zbus::Array::from(vec![
                 ObjectPath::try_from("/org/freedesktop/systemd1").unwrap(),
                 ObjectPath::try_from("/org/freedesktop/systemd2").unwrap(),
             ]))
@@ -539,7 +540,7 @@ mod tests {
         let body = result.unwrap();
         assert_eq!(
             body.fields()[0],
-            Value::Array(zvariant::Array::from(vec![
+            Variant::Array(zbus::Array::from(vec![
                 Signature::try_from("s").unwrap(),
                 Signature::try_from("t").unwrap(),
             ]))
@@ -558,9 +559,9 @@ mod tests {
         let body = result.unwrap();
         assert_eq!(
             body.fields()[0],
-            Value::Array(zvariant::Array::from(vec![
-                Value::Str(String::from("hello").into()),
-                Value::Str(String::from("world").into()),
+            Variant::Array(zbus::Array::from(vec![
+                Variant::Str(String::from("hello").into()),
+                Variant::Str(String::from("world").into()),
             ])),
         );
     }

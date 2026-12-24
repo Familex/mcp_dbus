@@ -3,8 +3,7 @@ use rust_mcp_sdk::{
     schema::{CallToolResult, TextContent, schema_utils::CallToolError},
     tool_box,
 };
-use zbus::connection::Connection;
-use zvariant::Structure;
+use zbus::{Connection, Structure};
 
 #[mcp_tool(
     name = "call_dbus_method",
@@ -143,7 +142,7 @@ tool_box!(DBusTools, [DBusMethod]);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zvariant::StructureBuilder;
+    use zbus::wire::StructureBuilder;
 
     #[test]
     fn test_serialize_response_single_field() {

@@ -24,5 +24,4 @@ tokio = { version = "1.47.1", features = ["io-std", "rt-multi-thread"] }
 tracing = "0.1.41"
 tracing-appender = "0.2.3"
 tracing-subscriber = { version = "0.3.20", features = ["ansi", "env-filter", "json"] }
-zbus = "5.10.0"
-zvariant = "5.7.0"
+zbus = { version = "6", default-features = false, features = ["tokio"] }
