@@ -3,13 +3,14 @@ use rust_mcp_sdk::{
     schema::{CallToolResult, TextContent, Tool, schema_utils::CallToolError},
     tool_box,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use zbus::message::Body;
 use zbus::{Connection, Signature, Structure};
 
 use crate::Bus;
 use crate::args::{build_body, input_signatures_from_xml, parse_method_signature};
 
+const MAX_BATCH_CALLS: usize = 100;
 const INTROSPECTABLE_INTERFACE: &str = "org.freedesktop.DBus.Introspectable";
 
 #[mcp_tool(
@@ -48,6 +49,58 @@ pub struct CallMethod {
     /// `{"$s": "hello"}`, `{"$u": 42}`, or `{"$as": ["a", "b"]}`. The same
     /// wrapper applies to the values of an `a{sv}` dictionary.
     args: Vec<Value>,
+}
+
+#[mcp_tool(
+    name = "call_dbus_method_batch",
+    description = "Call the same D-Bus method sequentially with different arguments",
+    title = "Call D-Bus Method Batch"
+)]
+#[derive(Debug, serde::Deserialize, serde::Serialize, JsonSchema)]
+pub struct CallMethodBatch {
+    /// The D-Bus service name.
+    service: String,
+    /// The D-Bus object path.
+    object_path: String,
+    /// The D-Bus interface name.
+    interface: String,
+    /// The D-Bus method name.
+    method: String,
+    /// The D-Bus bus to use: "session" or "system".
+    bus: Option<String>,
+    /// The D-Bus input signature for the method, for example `"ss"`, `"a{sv}"`,
+    /// or `"(su)"`.
+    ///
+    /// When omitted, the server introspects the object once and uses the
+    /// discovered signature for every call in the batch.
+    signature: Option<String>,
+    /// One entry per invocation; each entry is that invocation's argument list.
+    ///
+    /// Arguments follow the same JSON and type-inference rules as
+    /// `call_dbus_method`. A call with no arguments is `[]`. Batches are limited
+    /// to 100 calls.
+    calls: Vec<Vec<Value>>,
+    /// Error policy for the batch: `"stop"` (the default) stops at the first
+    /// failed call, while `"continue"` runs every call and reports each result.
+    on_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchErrorPolicy {
+    Stop,
+    Continue,
+}
+
+impl BatchErrorPolicy {
+    fn from_arg(value: Option<&str>) -> Result<Self, String> {
+        match value.unwrap_or("stop") {
+            "stop" => Ok(Self::Stop),
+            "continue" => Ok(Self::Continue),
+            other => Err(format!(
+                "Unsupported `on_error` value {other:?}: expected `stop` (default) or `continue`."
+            )),
+        }
+    }
 }
 
 fn resolve_bus(server_bus: Option<Bus>, requested: Option<&str>) -> Result<Bus, String> {
@@ -236,7 +289,87 @@ impl CallMethod {
     }
 }
 
-tool_box!(DBusTools, [CallMethod]);
+impl CallMethodBatch {
+    #[tracing::instrument(skip(self))]
+    pub async fn call_tool(
+        &self,
+        server_bus: Option<Bus>,
+    ) -> Result<CallToolResult, CallToolError> {
+        let policy = BatchErrorPolicy::from_arg(self.on_error.as_deref()).map_err(tool_error)?;
+        if self.calls.is_empty() {
+            return Err(tool_error(
+                "Batch `calls` is empty. Provide at least one argument list, where each list \
+                 contains the arguments for one invocation."
+                    .to_string(),
+            ));
+        }
+        if self.calls.len() > MAX_BATCH_CALLS {
+            return Err(tool_error(format!(
+                "Batch contains {} calls, but the maximum supported is {MAX_BATCH_CALLS}. Split \
+                 the batch into smaller chunks.",
+                self.calls.len()
+            )));
+        }
+
+        let (connection, _bus) = connect_bus(server_bus, self.bus.as_deref())
+            .await
+            .map_err(tool_error)?;
+        let signatures = resolve_input_signatures(
+            &connection,
+            &self.service,
+            &self.object_path,
+            &self.interface,
+            &self.method,
+            self.signature.as_deref(),
+        )
+        .await
+        .map_err(tool_error)?;
+
+        let mut results = Vec::with_capacity(self.calls.len());
+        let mut stopped_early = false;
+        for (index, args) in self.calls.iter().enumerate() {
+            match call_one(
+                &connection,
+                &self.service,
+                &self.object_path,
+                &self.interface,
+                &self.method,
+                &signatures,
+                args,
+            )
+            .await
+            {
+                Ok(value) => results.push(json!({
+                    "index": index,
+                    "status": "ok",
+                    "value": value,
+                })),
+                Err(err) => {
+                    tracing::error!(error = %err, index, method = %self.method, "D-Bus batch call failed");
+                    results.push(json!({
+                        "index": index,
+                        "status": "error",
+                        "error": err,
+                    }));
+                    if policy == BatchErrorPolicy::Stop && index + 1 < self.calls.len() {
+                        stopped_early = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        let response = json!({
+            "results": results,
+            "stopped_early": stopped_early,
+        });
+        Ok(CallToolResult::text_content(vec![TextContent::from(
+            response.to_string(),
+        )]))
+    }
+}
+
+tool_box!(DBusTools, [CallMethod, CallMethodBatch]);
 
 fn tool_description(tool_name: &str, bus: Option<Bus>) -> String {
     match (tool_name, bus) {
@@ -244,6 +377,15 @@ fn tool_description(tool_name: &str, bus: Option<Bus>) -> String {
         ("call_dbus_method", None) => {
             "Call a method on the D-Bus selected by the required bus argument (\"session\" or \
              \"system\")"
+                .to_string()
+        }
+        ("call_dbus_method_batch", Some(bus)) => format!(
+            "Call the same method sequentially on the {} D-Bus with different arguments",
+            bus.name()
+        ),
+        ("call_dbus_method_batch", None) => {
+            "Call the same method sequentially on the D-Bus selected by the required bus argument \
+             (\"session\" or \"system\") with different arguments"
                 .to_string()
         }
         _ => String::new(),
@@ -396,41 +538,56 @@ mod tests {
     }
 
     #[test]
-    fn test_tools_for_bus_requires_bus_when_unlocked() {
-        let tools = DBusTools::tools_for_bus(None);
-        let name = "call_dbus_method";
-        let tool = tool(&tools, name);
-        let properties = schema_properties(tool);
-        let required = schema_required(tool);
-        assert!(
-            properties.contains_key("bus"),
-            "{name} should include the bus property"
-        );
-        assert!(
-            required.iter().any(|value| value.as_str() == Some("bus")),
-            "{name} should require the bus argument"
+    fn test_batch_error_policy() {
+        assert_eq!(
+            BatchErrorPolicy::from_arg(None).unwrap(),
+            BatchErrorPolicy::Stop
         );
         assert_eq!(
-            properties.get("bus").unwrap().get("type").unwrap().as_str(),
-            Some("string")
+            BatchErrorPolicy::from_arg(Some("continue")).unwrap(),
+            BatchErrorPolicy::Continue
         );
+        assert!(BatchErrorPolicy::from_arg(Some("bogus")).is_err());
+    }
+
+    #[test]
+    fn test_tools_for_bus_requires_bus_when_unlocked() {
+        let tools = DBusTools::tools_for_bus(None);
+        for name in ["call_dbus_method", "call_dbus_method_batch"] {
+            let tool = tool(&tools, name);
+            let properties = schema_properties(tool);
+            let required = schema_required(tool);
+            assert!(
+                properties.contains_key("bus"),
+                "{name} should include the bus property"
+            );
+            assert!(
+                required.iter().any(|value| value.as_str() == Some("bus")),
+                "{name} should require the bus argument"
+            );
+            assert_eq!(
+                properties.get("bus").unwrap().get("type").unwrap().as_str(),
+                Some("string")
+            );
+        }
     }
 
     #[test]
     fn test_tools_for_bus_hides_bus_when_locked() {
         for bus in [Bus::Session, Bus::System] {
             let tools = DBusTools::tools_for_bus(Some(bus));
-            let name = "call_dbus_method";
-            let tool = tool(&tools, name);
-            let properties = schema_properties(tool);
-            let required = schema_required(tool);
-            assert!(!properties.contains_key("bus"));
-            assert!(!required.iter().any(|value| value.as_str() == Some("bus")));
-            let description = tool.description.as_deref().unwrap();
-            assert!(
-                description.contains(bus.name()),
-                "{name} description should name the bus: {description}"
-            );
+            for name in ["call_dbus_method", "call_dbus_method_batch"] {
+                let tool = tool(&tools, name);
+                let properties = schema_properties(tool);
+                let required = schema_required(tool);
+                assert!(!properties.contains_key("bus"));
+                assert!(!required.iter().any(|value| value.as_str() == Some("bus")));
+                let description = tool.description.as_deref().unwrap();
+                assert!(
+                    description.contains(bus.name()),
+                    "{name} description should name the bus: {description}"
+                );
+            }
         }
     }
 }

@@ -19,6 +19,7 @@ services, and other D-Bus-enabled software.
   (Unix file descriptors are not supported by JSON/MCP).
 - **Explicit Signature Fallback**: Supply the D-Bus input signature when
   introspection is unavailable or restricted.
+- **Batching**: Call the same method sequentially with multiple argument lists.
 - **Session/System Bus Access**: Connects to D-Bus and enables IPC usage
 - **JSON Response Format**: Returns D-Bus method results as JSON for easy consumption
 
@@ -108,7 +109,7 @@ settings:
 
 ## Usage
 
-The server provides one tool.
+The server provides two tools.
 
 ### `call_dbus_method`
 
@@ -126,6 +127,34 @@ Calls one method on a D-Bus service.
   discover it. Use `""` for a method with no arguments
 - `args`: Array of JSON argument values; types are inferred from the method
   signature (see [Argument Inference](#argument-inference))
+
+### `call_dbus_method_batch`
+
+Calls the same method sequentially with different argument lists.
+
+**Parameters:**
+- `service`, `object_path`, `interface`, `method`, `bus`, `signature`: Same as
+  `call_dbus_method`; the signature is discovered once for the whole batch
+- `calls`: Array of argument lists (up to 100 calls per batch). Each entry is
+  one invocation and uses the same JSON and type-inference rules as `args`; a
+  call with no arguments is `[]`
+- `on_error`: `"stop"` (default) stops at the first failed call; `"continue"`
+  runs every call and reports each result
+
+The batch returns a JSON object like:
+
+```json
+{
+  "results": [
+    { "index": 0, "status": "ok", "value": [] },
+    { "index": 1, "status": "error", "error": "..." }
+  ],
+  "stopped_early": true
+}
+```
+
+Each `value` has the same shape as the single-call result. `stopped_early` is
+true when `on_error` is `"stop"` and calls after the failing one were not run.
 
 ### Argument Inference
 
@@ -217,6 +246,23 @@ messages include the expected D-Bus type and argument position.
     { "urgency": { "$y": 1 } },
     5000
   ]
+}
+```
+
+#### Batch: Look Up Several Names
+
+```json
+{
+  "service": "org.freedesktop.DBus",
+  "object_path": "/org/freedesktop/DBus",
+  "interface": "org.freedesktop.DBus",
+  "method": "GetNameOwner",
+  "bus": "session",
+  "calls": [
+    ["org.freedesktop.DBus"],
+    ["org.freedesktop.Notifications"]
+  ],
+  "on_error": "continue"
 }
 ```
 
