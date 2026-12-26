@@ -49,7 +49,7 @@ impl ServerHandler for DBusHandler {
         let params = DBusTools::try_from(params).map_err(CallToolError::new)?;
 
         match params {
-            DBusTools::DBusMethod(tool) => tool.call_tool(self.bus).await.map(ServerResult::from),
+            DBusTools::CallMethod(tool) => tool.call_tool(self.bus).await.map(ServerResult::from),
         }
     }
 }

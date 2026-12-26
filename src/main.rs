@@ -81,6 +81,24 @@ async fn main() -> Result<(), Error> {
 
     tracing::info!("starting");
 
+    let bus_instructions = match bus {
+        Some(Bus::Session) => "This server is locked to the session D-Bus.",
+        Some(Bus::System) => "This server is locked to the system D-Bus.",
+        None => {
+            "This server is unlocked: every call must include the `bus` argument set to \
+             `session` or `system`."
+        }
+    };
+    let instructions = format!(
+        "Use call_dbus_method to call one D-Bus method. Arguments are JSON values whose D-Bus \
+         types are inferred from the method's input signature discovered through introspection. \
+         If introspection is unavailable or restricted, pass the method's D-Bus input signature \
+         in the `signature` field (for example \"ss\", \"a{{sv}}\", or \"(su)\"). Variant (type \
+         `v`) values must be wrapped as a single-key object such as {{\"$s\": \"hello\"}} or \
+         {{\"$u\": 42}}. {bus_instructions} Tool errors describe the expected type and how to \
+         fix the arguments."
+    );
+
     // Define server details & capabilities
     let server_details = ServerDetails {
         server_info: Implementation {
@@ -95,17 +113,7 @@ async fn main() -> Result<(), Error> {
             tools: Some(ServerCapabilitiesTools { list_changed: None }),
             ..Default::default()
         },
-        instructions: Some(String::from(match bus {
-            Some(Bus::Session) => {
-                "Use this tool to call methods on the session D-Bus. This server is locked to the session bus. For example, invoke a method like 'GetProperty' or 'CallWithArgs' on a specified service. Ensure the service name, object path, interface, and method name are provided, and include any required arguments in the call."
-            }
-            Some(Bus::System) => {
-                "Use this tool to call methods on the system D-Bus. This server is locked to the system bus. For example, invoke a method like 'GetProperty' or 'CallWithArgs' on a specified service. Ensure the service name, object path, interface, and method name are provided, and include any required arguments in the call."
-            }
-            None => {
-                "Use this tool to call methods on D-Bus services. The bus argument is required and must be either 'session' or 'system'. For example, invoke a method like 'GetProperty' or 'CallWithArgs' on a specified service. Ensure the service name, object path, interface, and method name are provided, and include any required arguments in the call."
-            }
-        })),
+        instructions: Some(instructions),
         meta: None,
     };
 

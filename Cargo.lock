@@ -396,6 +396,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "zbus",
+ "zbus_xml",
 ]
 
 [[package]]
@@ -1119,6 +1120,16 @@ dependencies = [
  "serde",
  "syn",
  "winnow",
+]
+
+[[package]]
+name = "zbus_xml"
+version = "6.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89703f15daa1b80f58192187b96a0725781b37bda71c448320e92e4b6a561e3e"
+dependencies = [
+ "winnow",
+ "zbus",
 ]
 
 [[package]]

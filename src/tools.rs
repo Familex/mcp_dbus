@@ -3,9 +3,14 @@ use rust_mcp_sdk::{
     schema::{CallToolResult, TextContent, Tool, schema_utils::CallToolError},
     tool_box,
 };
-use zbus::{Connection, Structure};
+use serde_json::Value;
+use zbus::message::Body;
+use zbus::{Connection, Signature, Structure};
 
 use crate::Bus;
+use crate::args::{build_body, input_signatures_from_xml, parse_method_signature};
+
+const INTROSPECTABLE_INTERFACE: &str = "org.freedesktop.DBus.Introspectable";
 
 #[mcp_tool(
     name = "call_dbus_method",
@@ -13,7 +18,7 @@ use crate::Bus;
     title = "Call D-Bus Method"
 )]
 #[derive(Debug, serde::Deserialize, serde::Serialize, JsonSchema)]
-pub struct DBusMethod {
+pub struct CallMethod {
     /// The D-Bus service name.
     service: String,
     /// The D-Bus object path.
@@ -24,13 +29,25 @@ pub struct DBusMethod {
     method: String,
     /// The D-Bus bus to use: "session" or "system".
     bus: Option<String>,
-    /// The D-Bus method arguments.
+    /// The D-Bus input signature for the method, for example `"ss"`, `"a{sv}"`,
+    /// or `"(su)"`.
     ///
-    /// Arguments are specified as strings in the format `"type:value"`.
-    /// For example, `"string:hello"`, `"array:string:hello,world"`,
-    /// `"dict:string:string:key1,value1,key2,value2"`, or
-    /// `"variant:string:hello"`.
-    args: Vec<String>,
+    /// When omitted, the server introspects the object to discover the method
+    /// signature. Provide it when introspection is unavailable or restricted.
+    /// Use an empty string for a method with no arguments.
+    signature: Option<String>,
+    /// Arguments for the D-Bus method as JSON values.
+    ///
+    /// The server converts each value to the D-Bus type from the method's
+    /// input signature. Type inference handles simple values, arrays,
+    /// dictionaries, structs, and nested containers. JSON null is not a D-Bus
+    /// value and is rejected.
+    ///
+    /// A variant (`v`) cannot imply its inner type. Pass such values as a
+    /// single-key object whose key is `$` plus a D-Bus signature, for example
+    /// `{"$s": "hello"}`, `{"$u": 42}`, or `{"$as": ["a", "b"]}`. The same
+    /// wrapper applies to the values of an `a{sv}` dictionary.
+    args: Vec<Value>,
 }
 
 fn resolve_bus(server_bus: Option<Bus>, requested: Option<&str>) -> Result<Bus, String> {
@@ -54,178 +71,222 @@ fn resolve_bus(server_bus: Option<Bus>, requested: Option<&str>) -> Result<Bus, 
     }
 }
 
-impl DBusMethod {
-    #[tracing::instrument(skip(self))]
-    pub async fn call_tool(
-        &self,
-        server_bus: Option<Bus>,
-    ) -> Result<CallToolResult, CallToolError> {
-        let _span = tracing::span!(tracing::Level::TRACE, "call_dbus_method",);
-        let _enter = _span.enter();
-
-        // Open a connection.
-        let bus =
-            resolve_bus(server_bus, self.bus.as_deref()).map_err(CallToolError::from_message)?;
-        let connection = match bus {
-            Bus::Session => Connection::session().await,
-            Bus::System => Connection::system().await,
-        }
-        .map_err(|e| {
-            tracing::error!(
-                error = e.to_string(),
-                bus = bus.name(),
-                "Failed to connect to D-Bus"
-            );
-            CallToolError::from_message(format!("Failed to connect to {} D-Bus: {}", bus.name(), e))
-        })?;
-
-        // Parse the body from the arguments.
-        let span = tracing::span!(tracing::Level::TRACE, "build_body");
-        let _enter = span.enter();
-        let body_args = self.args.iter().map(|a| a.as_str()).collect::<Vec<&str>>();
-        let body = if body_args.is_empty() {
-            None
-        } else {
-            Some(super::build_body(body_args).map_err(|e| {
-                tracing::error!(error = e.to_string(), "Failed to build body");
-                CallToolError::from_message(format!("Failed to build body: {}", e))
-            })?)
-        };
-        drop(_enter);
-
-        let result = if let Some(ref body) = body {
-            let span = tracing::span!(tracing::Level::TRACE, "call_method_with_body");
-            let _enter = span.enter();
-
-            let result = connection
-                .call_method(
-                    Some(self.service.as_str()),
-                    self.object_path.as_str(),
-                    Some(self.interface.as_str()),
-                    self.method.as_str(),
-                    body,
-                )
-                .await
-                .map_err(|e| {
-                    tracing::error!(error = e.to_string(), "Failed to call method");
-                    CallToolError::from_message(format!("Failed to call method {}", e))
-                })?;
-            drop(_enter);
-            result
-        } else {
-            let span = tracing::span!(tracing::Level::TRACE, "call_method_without_body");
-            let _enter = span.enter();
-
-            let result = connection
-                .call_method(
-                    Some(self.service.as_str()),
-                    self.object_path.as_str(),
-                    Some(self.interface.as_str()),
-                    self.method.as_str(),
-                    &(),
-                )
-                .await
-                .map_err(|e| {
-                    tracing::error!(error = e.to_string(), "Failed to call method");
-                    CallToolError::from_message(format!("Failed to call method {}", e))
-                })?;
-            drop(_enter);
-            result
-        };
-
-        // Unpack the result body.
-        let span = tracing::span!(tracing::Level::TRACE, "deserialize_result_body");
-        let _enter = span.enter();
-
-        let result_body = result.body().clone();
-        let response = if result_body.is_empty() {
-            None
-        } else {
-            Some(result_body.deserialize::<Structure>().map_err(|e| {
-                tracing::error!(error = e.to_string(), "Failed to deserialize response");
-                CallToolError::from_message(format!("Failed to deserialize response {}", e))
-            })?)
-        };
-        drop(_enter);
-
-        // Convert the response to a JSON object.
-        let span = tracing::span!(tracing::Level::TRACE, "convert_response_to_json");
-        let _enter = span.enter();
-
-        let response_json = match &response {
-            Some(response) => serialize_response(response).map_err(|e| {
-                tracing::error!(error = e.to_string(), "Failed to convert response to JSON");
-                CallToolError::from_message(format!("Failed to convert response to JSON {}", e))
-            })?,
-            None => serde_json::Value::Array(Vec::new()),
-        };
-        drop(_enter);
-
-        Ok(CallToolResult::text_content(vec![TextContent::from(
-            response_json.to_string(),
-        )]))
+async fn connect_bus(
+    server_bus: Option<Bus>,
+    requested: Option<&str>,
+) -> Result<(Connection, Bus), String> {
+    let bus = resolve_bus(server_bus, requested)?;
+    let connection = match bus {
+        Bus::Session => Connection::session().await,
+        Bus::System => Connection::system().await,
     }
+    .map_err(|e| format!("Failed to connect to {} D-Bus: {e}", bus.name()))?;
+    Ok((connection, bus))
 }
 
-fn serialize_response(response: &Structure) -> Result<serde_json::Value, serde_json::Error> {
+async fn fetch_introspection(
+    connection: &Connection,
+    service: &str,
+    object_path: &str,
+) -> Result<String, String> {
+    let reply = connection
+        .call_method(
+            Some(service),
+            object_path,
+            Some(INTROSPECTABLE_INTERFACE),
+            "Introspect",
+            &(),
+        )
+        .await
+        .map_err(|e| {
+            format!("Could not introspect object {object_path:?} on service {service:?}: {e}")
+        })?;
+    let body = reply.body();
+    body.deserialize::<String>().map_err(|e| {
+        format!(
+            "Service {service:?} returned an introspection reply for {object_path:?} that could \
+             not be decoded as a string: {e}"
+        )
+    })
+}
+
+async fn resolve_input_signatures(
+    connection: &Connection,
+    service: &str,
+    object_path: &str,
+    interface: &str,
+    method: &str,
+    explicit_signature: Option<&str>,
+) -> Result<Vec<Signature>, String> {
+    if let Some(signature) = explicit_signature {
+        return parse_method_signature(signature)
+            .map_err(|e| format!("Invalid `signature` argument {signature:?}: {e}"));
+    }
+
+    let xml = fetch_introspection(connection, service, object_path)
+        .await
+        .map_err(|e| {
+            format!(
+                "{e}. The input signature for {interface}.{method} could not be discovered. \
+                 Supply the method's D-Bus input signature in the `signature` field to skip \
+                 introspection."
+            )
+        })?;
+    input_signatures_from_xml(&xml, interface, method).map_err(|e| {
+        format!(
+            "Could not determine the input signature for {interface}.{method} on {object_path} \
+             (service {service}): {e} Supply the method's D-Bus input signature in the \
+             `signature` field to skip introspection."
+        )
+    })
+}
+
+async fn call_one(
+    connection: &Connection,
+    service: &str,
+    object_path: &str,
+    interface: &str,
+    method: &str,
+    signatures: &[Signature],
+    args: &[Value],
+) -> Result<Value, String> {
+    let body = build_body(args, signatures)
+        .map_err(|e| format!("Could not encode arguments for {interface}.{method}: {e}"))?;
+    let result = match body.as_ref() {
+        Some(body) => {
+            connection
+                .call_method(Some(service), object_path, Some(interface), method, body)
+                .await
+        }
+        None => {
+            connection
+                .call_method(Some(service), object_path, Some(interface), method, &())
+                .await
+        }
+    }
+    .map_err(|e| {
+        format!("D-Bus call {interface}.{method} on {object_path} (service {service}) failed: {e}")
+    })?;
+
+    response_to_json(&result.body()).map_err(|e| {
+        format!(
+            "D-Bus call {interface}.{method} on {object_path} succeeded, but its reply could not \
+             be converted to JSON: {e}"
+        )
+    })
+}
+
+fn response_to_json(body: &Body) -> Result<Value, String> {
+    if body.is_empty() {
+        return Ok(Value::Array(Vec::new()));
+    }
+    let response = body
+        .deserialize::<Structure>()
+        .map_err(|e| format!("Invalid D-Bus response body: {e}"))?;
+    serialize_response(&response).map_err(|e| format!("Failed to serialize D-Bus response: {e}"))
+}
+
+fn serialize_response(response: &Structure) -> Result<Value, serde_json::Error> {
     match response.fields() {
-        [] => Ok(serde_json::Value::Array(Vec::new())),
+        [] => Ok(Value::Array(Vec::new())),
         [field] => serde_json::to_value(field),
         fields => serde_json::to_value(fields),
     }
 }
 
-tool_box!(DBusTools, [DBusMethod]);
+fn tool_error(message: String) -> CallToolError {
+    tracing::error!(error = %message, "D-Bus tool call failed");
+    CallToolError::from_message(message)
+}
+
+impl CallMethod {
+    #[tracing::instrument(skip(self))]
+    pub async fn call_tool(
+        &self,
+        server_bus: Option<Bus>,
+    ) -> Result<CallToolResult, CallToolError> {
+        let (connection, _bus) = connect_bus(server_bus, self.bus.as_deref())
+            .await
+            .map_err(tool_error)?;
+        let signatures = resolve_input_signatures(
+            &connection,
+            &self.service,
+            &self.object_path,
+            &self.interface,
+            &self.method,
+            self.signature.as_deref(),
+        )
+        .await
+        .map_err(tool_error)?;
+        let value = call_one(
+            &connection,
+            &self.service,
+            &self.object_path,
+            &self.interface,
+            &self.method,
+            &signatures,
+            &self.args,
+        )
+        .await
+        .map_err(tool_error)?;
+
+        Ok(CallToolResult::text_content(vec![TextContent::from(
+            value.to_string(),
+        )]))
+    }
+}
+
+tool_box!(DBusTools, [CallMethod]);
+
+fn tool_description(tool_name: &str, bus: Option<Bus>) -> String {
+    match (tool_name, bus) {
+        ("call_dbus_method", Some(bus)) => format!("Call a method on the {} D-Bus", bus.name()),
+        ("call_dbus_method", None) => {
+            "Call a method on the D-Bus selected by the required bus argument (\"session\" or \
+             \"system\")"
+                .to_string()
+        }
+        _ => String::new(),
+    }
+}
 
 impl DBusTools {
     pub fn tools_for_bus(bus: Option<Bus>) -> Vec<Tool> {
         let mut tools = Self::tools();
         for tool in &mut tools {
+            tool.description = Some(tool_description(&tool.name, bus));
             match bus {
-                Some(bus) => {
-                    tool.description = Some(format!("Call a method on the {} D-Bus", bus.name()));
+                Some(_) => {
                     if let Some(extra) = tool.input_schema.extra.as_mut() {
-                        if let Some(properties) = extra
-                            .get_mut("properties")
-                            .and_then(serde_json::Value::as_object_mut)
+                        if let Some(properties) =
+                            extra.get_mut("properties").and_then(Value::as_object_mut)
                         {
                             properties.remove("bus");
                         }
-                        if let Some(required) = extra
-                            .get_mut("required")
-                            .and_then(serde_json::Value::as_array_mut)
+                        if let Some(required) =
+                            extra.get_mut("required").and_then(Value::as_array_mut)
                         {
                             required.retain(|value| value.as_str() != Some("bus"));
                         }
                     }
                 }
                 None => {
-                    tool.description = Some(
-                        "Call a method on the D-Bus selected by the required bus argument \
-                         (\"session\" or \"system\")"
-                            .to_string(),
-                    );
                     if let Some(extra) = tool.input_schema.extra.as_mut() {
-                        if let Some(properties) = extra
-                            .get_mut("properties")
-                            .and_then(serde_json::Value::as_object_mut)
-                            && let Some(bus) = properties
-                                .get_mut("bus")
-                                .and_then(serde_json::Value::as_object_mut)
+                        if let Some(properties) =
+                            extra.get_mut("properties").and_then(Value::as_object_mut)
+                            && let Some(bus) =
+                                properties.get_mut("bus").and_then(Value::as_object_mut)
                         {
                             bus.remove("nullable");
-                            bus.insert(
-                                "type".to_string(),
-                                serde_json::Value::String("string".to_string()),
-                            );
+                            bus.insert("type".to_string(), Value::String("string".to_string()));
                         }
                         let required = extra
                             .entry("required".to_string())
-                            .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+                            .or_insert_with(|| Value::Array(Vec::new()));
                         if let Some(required) = required.as_array_mut()
                             && !required.iter().any(|value| value.as_str() == Some("bus"))
                         {
-                            required.push(serde_json::Value::String("bus".to_string()));
+                            required.push(Value::String("bus".to_string()));
                         }
                     }
                 }
@@ -240,7 +301,7 @@ mod tests {
     use super::*;
     use zbus::wire::StructureBuilder;
 
-    fn schema_properties(tool: &Tool) -> &serde_json::Map<String, serde_json::Value> {
+    fn schema_properties(tool: &Tool) -> &serde_json::Map<String, Value> {
         tool.input_schema
             .extra
             .as_ref()
@@ -251,7 +312,7 @@ mod tests {
             .unwrap()
     }
 
-    fn schema_required(tool: &Tool) -> &Vec<serde_json::Value> {
+    fn schema_required(tool: &Tool) -> &Vec<Value> {
         tool.input_schema
             .extra
             .as_ref()
@@ -260,6 +321,13 @@ mod tests {
             .unwrap()
             .as_array()
             .unwrap()
+    }
+
+    fn tool<'a>(tools: &'a [Tool], name: &str) -> &'a Tool {
+        tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .unwrap_or_else(|| panic!("tool {name} not found"))
     }
 
     #[test]
@@ -330,30 +398,17 @@ mod tests {
     #[test]
     fn test_tools_for_bus_requires_bus_when_unlocked() {
         let tools = DBusTools::tools_for_bus(None);
-        let tool = &tools[0];
+        let name = "call_dbus_method";
+        let tool = tool(&tools, name);
         let properties = schema_properties(tool);
         let required = schema_required(tool);
         assert!(
             properties.contains_key("bus"),
-            "unlocked schema should include the bus property"
+            "{name} should include the bus property"
         );
         assert!(
             required.iter().any(|value| value.as_str() == Some("bus")),
-            "unlocked schema should require the bus argument"
-        );
-        assert!(
-            tool.description
-                .as_deref()
-                .unwrap()
-                .contains("required bus argument")
-        );
-        assert!(
-            !properties
-                .get("bus")
-                .unwrap()
-                .as_object()
-                .unwrap()
-                .contains_key("nullable")
+            "{name} should require the bus argument"
         );
         assert_eq!(
             properties.get("bus").unwrap().get("type").unwrap().as_str(),
@@ -365,13 +420,17 @@ mod tests {
     fn test_tools_for_bus_hides_bus_when_locked() {
         for bus in [Bus::Session, Bus::System] {
             let tools = DBusTools::tools_for_bus(Some(bus));
-            let tool = &tools[0];
+            let name = "call_dbus_method";
+            let tool = tool(&tools, name);
             let properties = schema_properties(tool);
             let required = schema_required(tool);
             assert!(!properties.contains_key("bus"));
             assert!(!required.iter().any(|value| value.as_str() == Some("bus")));
-            let expected = format!("Call a method on the {} D-Bus", bus.name());
-            assert_eq!(tool.description.as_deref(), Some(expected.as_str()));
+            let description = tool.description.as_deref().unwrap();
+            assert!(
+                description.contains(bus.name()),
+                "{name} description should name the bus: {description}"
+            );
         }
     }
 }

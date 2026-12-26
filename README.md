@@ -13,14 +13,12 @@ services, and other D-Bus-enabled software.
 ## Features
 
 - **D-Bus Method Calls**: Execute methods on any accessible D-Bus service
-- **Rich Type Support**: Supports all basic D-Bus types including:
-  - Integers (int16, int32, int64, uint16, uint32, uint64)
-  - Floating point (double)
-  - Strings and object paths
-  - Booleans and bytes
-  - Arrays of basic types
-  - Dictionaries with string keys
-  - Signatures
+- **Type Inference**: Pass arguments as JSON values; the server discovers the
+  method's input signature through introspection and encodes them. Supports
+  basic types, arrays, dictionaries, structs, nested containers, and variants
+  (Unix file descriptors are not supported by JSON/MCP).
+- **Explicit Signature Fallback**: Supply the D-Bus input signature when
+  introspection is unavailable or restricted.
 - **Session/System Bus Access**: Connects to D-Bus and enables IPC usage
 - **JSON Response Format**: Returns D-Bus method results as JSON for easy consumption
 
@@ -110,11 +108,11 @@ settings:
 
 ## Usage
 
-Once configured, the server provides the following tool to MCP clients:
+The server provides one tool.
 
 ### `call_dbus_method`
 
-Calls a method on a D-Bus service.
+Calls one method on a D-Bus service.
 
 **Parameters:**
 - `service`: The D-Bus service name (e.g., `"org.freedesktop.systemd1"`)
@@ -123,39 +121,59 @@ Calls a method on a D-Bus service.
 - `method`: The method name to call (e.g., `"ListUnits"`)
 - `bus`: Bus to use: `"session"` or `"system"`. Required unless the server is
   locked to a bus; omitted from the schema on locked servers
-- `args`: Array of arguments in the format `"type:value"`
+- `signature`: Optional D-Bus input signature for the method, e.g. `"ss"`,
+  `"a{sv}"`, or `"(su)"`. When omitted, the server introspects the object to
+  discover it. Use `""` for a method with no arguments
+- `args`: Array of JSON argument values; types are inferred from the method
+  signature (see [Argument Inference](#argument-inference))
 
-### Argument Format
+### Argument Inference
 
-Arguments are specified as strings in the format `"type:value"`:
+Arguments are JSON values. The server discovers the method's input signature
+from the object's introspection data (or uses the optional `signature` field)
+and converts each value to the expected D-Bus type.
 
-#### Basic Types
-- `"string:hello"` - String value
-- `"int32:42"` - 32-bit integer
-- `"uint32:42"` - 32-bit unsigned integer
-- `"int64:1234567890"` - 64-bit integer
-- `"boolean:true"` - Boolean value
-- `"double:3.14"` - Double precision float
-- `"byte:255"` - Single byte (0-255)
-- `"objpath:/org/freedesktop/systemd1"` - D-Bus object path
-- `"signature:s"` - D-Bus type signature
-- `"variant:string:hello"` - Variants
+| D-Bus signature | JSON value |
+|---|---|
+| `s` | string |
+| `y`, `n`, `q`, `i`, `u`, `x`, `t` | integer (or decimal string) within range |
+| `b` | boolean (or `true`/`false`/`yes`/`no`/`on`/`off`/`1`/`0` string) |
+| `d` | number (or decimal string) |
+| `o`, `g` | string, validated as an object path / signature |
+| `aT` | array of values matching `T` |
+| `a{KT}` | object mapping keys to values, or array of `[key, value]` pairs |
+| `(T...)` | array of values in field order |
+| `v` | typed wrapper `{"$<signature>": value}` |
 
-#### Arrays
-- `"array:string:hello,world,test"` - Array of strings
-- `"array:int32:1,2,3,4"` - Array of integers
-- `"array:boolean:true,false,true"` - Array of booleans
+Empty arrays (`[]`) and empty dictionaries (`{}`) are supported. JSON `null` is
+not a D-Bus value and is rejected. Unix file descriptors (`h`) cannot be sent
+through JSON tool arguments.
 
-#### Dictionaries
-- `"dict:string:string:key1,value1,key2,value2"` - String-to-string dictionary
-- `"dict:string:int32:count,42,size,100"` - String-to-integer dictionary
-- `"dict:string:variant:name,string:John,age,int32:42"` - String-to-variant dictionary
+A variant (`v`) does not imply its inner type, so it must use a typed wrapper
+whose key is `$` plus a D-Bus signature:
+
+```json
+{ "$s": "hello" }
+{ "$u": 42 }
+{ "$as": ["a", "b"] }
+{ "$a{sv}": { "urgency": { "$y": 1 } } }
+```
+
+The same wrappers are used for values inside an `a{sv}` dictionary. For
+example, a method taking `a{sv}` can receive:
+
+```json
+{ "urgency": { "$y": 1 } }
+```
+
+If introspection is unavailable or restricted, pass the method's D-Bus input
+signature in the `signature` field to skip the introspection call. The error
+messages include the expected D-Bus type and argument position.
 
 ### Example Usage
 
-Here are some example D-Bus method calls you can make through the MCP client:
-
 #### List SystemD Units
+
 ```json
 {
   "service": "org.freedesktop.systemd1",
@@ -168,6 +186,7 @@ Here are some example D-Bus method calls you can make through the MCP client:
 ```
 
 #### Get System Hostname
+
 ```json
 {
   "service": "org.freedesktop.hostname1",
@@ -175,14 +194,12 @@ Here are some example D-Bus method calls you can make through the MCP client:
   "interface": "org.freedesktop.DBus.Properties",
   "method": "Get",
   "bus": "system",
-  "args": [
-    "string:org.freedesktop.hostname1",
-    "string:Hostname"
-  ]
+  "args": ["org.freedesktop.hostname1", "Hostname"]
 }
 ```
 
 #### Send Desktop Notification
+
 ```json
 {
   "service": "org.freedesktop.Notifications",
@@ -191,14 +208,14 @@ Here are some example D-Bus method calls you can make through the MCP client:
   "method": "Notify",
   "bus": "session",
   "args": [
-    "string:mcp-dbus",
-    "uint32:0",
-    "string:",
-    "string:Test Notification",
-    "string:This is a test message from MCP D-Bus",
-    "array:string:",
-    "dict:string:string:",
-    "int32:5000"
+    "mcp-dbus",
+    0,
+    "",
+    "Test Notification",
+    "This is a test message from MCP D-Bus",
+    [],
+    { "urgency": { "$y": 1 } },
+    5000
   ]
 }
 ```
@@ -233,8 +250,15 @@ If you encounter permission errors:
 ### Common Errors
 
 - **"Failed to connect to D-Bus"**: D-Bus daemon not running or permission issues
-- **"Failed to call method"**: Invalid service name, object path, interface, or method
-- **"Failed to parse arguments"**: Incorrect argument format or type specification
+- **"Could not introspect object"**: introspection is unavailable or restricted;
+  pass the method's D-Bus input signature in the `signature` field
+- **"D-Bus call ... failed"**: the service returned an error for the method call
+- **"Argument count mismatch"**: the number of JSON arguments does not match the
+  method's input signature
+- **"expected D-Bus type ..."**: a JSON value does not match the inferred type;
+  the message includes the argument index and expected type
+- **"expected a typed variant wrapper"**: a variant (`v`) or `a{sv}` value needs
+  an explicit wrapper such as `{"$s": "hello"}` or `{"$u": 42}`
 
 ## Development
 
