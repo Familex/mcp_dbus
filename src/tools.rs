@@ -8,7 +8,9 @@ use zbus::message::Body;
 use zbus::{Connection, Signature, Structure};
 
 use crate::Bus;
-use crate::args::{build_body, input_signatures_from_xml, parse_method_signature};
+use crate::args::{
+    build_body, input_signatures_from_xml, list_methods_from_xml, parse_method_signature,
+};
 
 const MAX_BATCH_CALLS: usize = 100;
 const INTROSPECTABLE_INTERFACE: &str = "org.freedesktop.DBus.Introspectable";
@@ -83,6 +85,23 @@ pub struct CallMethodBatch {
     /// Error policy for the batch: `"stop"` (the default) stops at the first
     /// failed call, while `"continue"` runs every call and reports each result.
     on_error: Option<String>,
+}
+
+#[mcp_tool(
+    name = "list_dbus_methods",
+    description = "List available D-Bus methods on an object",
+    title = "List D-Bus Methods"
+)]
+#[derive(Debug, serde::Deserialize, serde::Serialize, JsonSchema)]
+pub struct ListMethods {
+    /// The D-Bus service name.
+    service: String,
+    /// The D-Bus object path.
+    object_path: String,
+    /// The D-Bus bus to use: "session" or "system".
+    bus: Option<String>,
+    /// Optional interface name to limit the result to one interface.
+    interface: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -369,7 +388,32 @@ impl CallMethodBatch {
     }
 }
 
-tool_box!(DBusTools, [CallMethod, CallMethodBatch]);
+impl ListMethods {
+    #[tracing::instrument(skip(self))]
+    pub async fn call_tool(
+        &self,
+        server_bus: Option<Bus>,
+    ) -> Result<CallToolResult, CallToolError> {
+        let (connection, _bus) = connect_bus(server_bus, self.bus.as_deref())
+            .await
+            .map_err(tool_error)?;
+        let xml = fetch_introspection(&connection, &self.service, &self.object_path)
+            .await
+            .map_err(tool_error)?;
+        let interfaces =
+            list_methods_from_xml(&xml, self.interface.as_deref()).map_err(tool_error)?;
+        let response = json!({
+            "service": self.service,
+            "object_path": self.object_path,
+            "interfaces": interfaces,
+        });
+        Ok(CallToolResult::text_content(vec![TextContent::from(
+            response.to_string(),
+        )]))
+    }
+}
+
+tool_box!(DBusTools, [CallMethod, CallMethodBatch, ListMethods]);
 
 fn tool_description(tool_name: &str, bus: Option<Bus>) -> String {
     match (tool_name, bus) {
@@ -386,6 +430,16 @@ fn tool_description(tool_name: &str, bus: Option<Bus>) -> String {
         ("call_dbus_method_batch", None) => {
             "Call the same method sequentially on the D-Bus selected by the required bus argument \
              (\"session\" or \"system\") with different arguments"
+                .to_string()
+        }
+        ("list_dbus_methods", Some(bus)) => format!(
+            "List methods available on an object on the {} D-Bus, including their input and \
+             output signatures",
+            bus.name()
+        ),
+        ("list_dbus_methods", None) => {
+            "List methods available on an object on the D-Bus selected by the required bus \
+             argument (\"session\" or \"system\"), including their input and output signatures"
                 .to_string()
         }
         _ => String::new(),
@@ -553,7 +607,11 @@ mod tests {
     #[test]
     fn test_tools_for_bus_requires_bus_when_unlocked() {
         let tools = DBusTools::tools_for_bus(None);
-        for name in ["call_dbus_method", "call_dbus_method_batch"] {
+        for name in [
+            "call_dbus_method",
+            "call_dbus_method_batch",
+            "list_dbus_methods",
+        ] {
             let tool = tool(&tools, name);
             let properties = schema_properties(tool);
             let required = schema_required(tool);
@@ -576,7 +634,11 @@ mod tests {
     fn test_tools_for_bus_hides_bus_when_locked() {
         for bus in [Bus::Session, Bus::System] {
             let tools = DBusTools::tools_for_bus(Some(bus));
-            for name in ["call_dbus_method", "call_dbus_method_batch"] {
+            for name in [
+                "call_dbus_method",
+                "call_dbus_method_batch",
+                "list_dbus_methods",
+            ] {
                 let tool = tool(&tools, name);
                 let properties = schema_properties(tool);
                 let required = schema_required(tool);

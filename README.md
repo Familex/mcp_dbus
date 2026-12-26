@@ -109,7 +109,40 @@ settings:
 
 ## Usage
 
-The server provides two tools.
+The server provides three tools.
+
+### `list_dbus_methods`
+
+Lists the methods available on an object, including argument names and input/output
+signatures, so the raw introspection XML does not need to be parsed by hand.
+
+**Parameters:**
+- `service`: The D-Bus service name
+- `object_path`: The D-Bus object path
+- `bus`: Bus to use: `"session"` or `"system"`. Required unless the server is
+  locked to a bus; omitted from the schema on locked servers
+- `interface`: Optional interface name to limit the result to one interface
+
+Example result (filtered to `org.gtk.Actions`):
+
+```json
+{
+  "service": "org.gnome.dspy",
+  "object_path": "/org/gnome/dspy",
+  "interfaces": [
+    {
+      "name": "org.gtk.Actions",
+      "methods": [
+        {"name": "List", "input_signature": "", "inputs": [], "output_signature": "as", "outputs": [{"name": "list", "type": "as"}]},
+        {"name": "Describe", "input_signature": "s", "inputs": [{"name": "action_name", "type": "s"}], "output_signature": "(bgav)", "outputs": [{"name": "description", "type": "(bgav)"}]},
+        {"name": "DescribeAll", "input_signature": "", "inputs": [], "output_signature": "a{s(bgav)}", "outputs": [{"name": "descriptions", "type": "a{s(bgav)}"}]},
+        {"name": "Activate", "input_signature": "sava{sv}", "inputs": [{"name": "action_name", "type": "s"}, {"name": "parameter", "type": "av"}, {"name": "platform_data", "type": "a{sv}"}], "output_signature": "", "outputs": []},
+        {"name": "SetState", "input_signature": "sva{sv}", "inputs": [{"name": "action_name", "type": "s"}, {"name": "value", "type": "v"}, {"name": "platform_data", "type": "a{sv}"}], "output_signature": "", "outputs": []}
+      ]
+    }
+  ]
+}
+```
 
 ### `call_dbus_method`
 

@@ -53,6 +53,7 @@ impl ServerHandler for DBusHandler {
             DBusTools::CallMethodBatch(tool) => {
                 tool.call_tool(self.bus).await.map(ServerResult::from)
             }
+            DBusTools::ListMethods(tool) => tool.call_tool(self.bus).await.map(ServerResult::from),
         }
     }
 }

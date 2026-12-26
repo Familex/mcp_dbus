@@ -90,9 +90,10 @@ async fn main() -> Result<(), Error> {
         }
     };
     let instructions = format!(
-        "Use call_dbus_method to call one D-Bus method and call_dbus_method_batch to call the \
-         same method sequentially with different argument lists. Arguments are JSON values whose \
-         D-Bus types are inferred from the method's input signature discovered through \
+        "Use list_dbus_methods to discover the methods and input/output signatures available on \
+         an object. Use call_dbus_method to call one D-Bus method and call_dbus_method_batch to \
+         call the same method sequentially with different argument lists. Arguments are JSON values whose \
+         D-Bus types are inferred from the method's input signature automatically discovered through \
          introspection. If introspection is unavailable or restricted, pass the method's D-Bus \
          input signature in the `signature` field (for example \"ss\", \"a{{sv}}\", or \"(su)\"). \
          Variant (type `v`) values must be wrapped as a single-key object such as \

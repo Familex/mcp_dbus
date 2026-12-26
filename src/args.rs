@@ -1,7 +1,97 @@
+use serde::Serialize;
 use serde_json::Value;
 use zbus::wire::StructureBuilder;
 use zbus::{Array, Dict, ObjectPath, Signature, Structure, Variant};
 use zbus_xml::{ArgDirection, Node};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InterfaceInfo {
+    pub name: String,
+    pub methods: Vec<MethodInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MethodInfo {
+    pub name: String,
+    pub input_signature: String,
+    pub inputs: Vec<ArgInfo>,
+    pub output_signature: String,
+    pub outputs: Vec<ArgInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ArgInfo {
+    pub name: Option<String>,
+    #[serde(rename = "type")]
+    pub ty: String,
+}
+
+fn method_info(method: &zbus_xml::Method<'_>) -> MethodInfo {
+    let mut inputs = Vec::new();
+    let mut outputs = Vec::new();
+    for arg in method.args() {
+        let info = ArgInfo {
+            name: arg.name().map(str::to_string),
+            ty: arg.ty().to_string(),
+        };
+        match arg.direction().unwrap_or(ArgDirection::In) {
+            ArgDirection::In => inputs.push(info),
+            ArgDirection::Out => outputs.push(info),
+        }
+    }
+    MethodInfo {
+        name: method.name().to_string(),
+        input_signature: inputs.iter().map(|arg| arg.ty.as_str()).collect(),
+        inputs,
+        output_signature: outputs.iter().map(|arg| arg.ty.as_str()).collect(),
+        outputs,
+    }
+}
+
+/// Summarize the methods of an introspection document.
+pub fn list_methods_from_xml(
+    xml: &str,
+    interface_filter: Option<&str>,
+) -> Result<Vec<InterfaceInfo>, String> {
+    let node =
+        Node::try_from(xml).map_err(|e| format!("Could not parse D-Bus introspection XML: {e}"))?;
+
+    if let Some(interface_name) = interface_filter {
+        let interface = node
+            .interfaces()
+            .iter()
+            .find(|interface| interface.name() == interface_name)
+            .ok_or_else(|| {
+                let available = node
+                    .interfaces()
+                    .iter()
+                    .map(|interface| interface.name().to_string())
+                    .collect::<Vec<_>>();
+                format!(
+                    "Interface `{interface_name}` was not found in the object's introspection \
+                     data. Available interfaces: {}.",
+                    if available.is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        available.join(", ")
+                    }
+                )
+            })?;
+        return Ok(vec![InterfaceInfo {
+            name: interface.name().to_string(),
+            methods: interface.methods().map(method_info).collect(),
+        }]);
+    }
+
+    Ok(node
+        .interfaces()
+        .iter()
+        .map(|interface| InterfaceInfo {
+            name: interface.name().to_string(),
+            methods: interface.methods().map(method_info).collect(),
+        })
+        .collect())
+}
 
 /// Parse a D-Bus input signature into one signature per top-level argument.
 pub fn parse_method_signature(signature: &str) -> Result<Vec<Signature>, String> {
@@ -725,6 +815,81 @@ mod tests {
         let err = input_signatures_from_xml(xml, "io.example.Control", "Missing").unwrap_err();
         assert!(err.contains("Methods"), "{err}");
         assert!(err.contains("Ping"), "{err}");
+    }
+
+    #[test]
+    fn lists_methods_and_signatures_from_introspection() {
+        let xml = r#"
+            <node>
+              <interface name="io.example.Control">
+                <method name="SetMode">
+                  <arg name="mode" type="s" direction="in"/>
+                </method>
+                <method name="Get">
+                  <arg name="name" type="s" direction="out"/>
+                  <arg name="first" type="s"/>
+                  <arg name="second" type="u"/>
+                </method>
+                <method name="Ping"/>
+              </interface>
+            </node>
+        "#;
+
+        let interfaces = list_methods_from_xml(xml, None).unwrap();
+        assert_eq!(interfaces.len(), 1);
+        assert_eq!(interfaces[0].name, "io.example.Control");
+        assert_eq!(interfaces[0].methods.len(), 3);
+
+        let set_mode = interfaces[0]
+            .methods
+            .iter()
+            .find(|method| method.name == "SetMode")
+            .unwrap();
+        assert_eq!(set_mode.input_signature, "s");
+        assert_eq!(
+            set_mode.inputs,
+            vec![ArgInfo {
+                name: Some("mode".to_string()),
+                ty: "s".to_string(),
+            }]
+        );
+        assert_eq!(set_mode.output_signature, "");
+        assert!(set_mode.outputs.is_empty());
+
+        let get = interfaces[0]
+            .methods
+            .iter()
+            .find(|method| method.name == "Get")
+            .unwrap();
+        assert_eq!(get.input_signature, "su");
+        assert_eq!(get.output_signature, "s");
+        assert_eq!(
+            get.inputs,
+            vec![
+                ArgInfo {
+                    name: Some("first".to_string()),
+                    ty: "s".to_string(),
+                },
+                ArgInfo {
+                    name: Some("second".to_string()),
+                    ty: "u".to_string(),
+                },
+            ]
+        );
+        assert_eq!(
+            get.outputs,
+            vec![ArgInfo {
+                name: Some("name".to_string()),
+                ty: "s".to_string(),
+            }]
+        );
+
+        let filtered = list_methods_from_xml(xml, Some("io.example.Control")).unwrap();
+        assert_eq!(filtered.len(), 1);
+
+        let err = list_methods_from_xml(xml, Some("io.example.Missing")).unwrap_err();
+        assert!(err.contains("Available interfaces"), "{err}");
+        assert!(err.contains("io.example.Control"), "{err}");
     }
 
     #[test]
