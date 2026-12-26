@@ -89,7 +89,7 @@ async fn main() -> Result<(), Error> {
             version: env!("CARGO_PKG_VERSION").to_string(),
             description: Some(env!("CARGO_PKG_DESCRIPTION").to_string()),
             icons: vec![],
-            website_url: Some(env!("CARGO_PKG_REPOSITORY").to_string()),
+            website_url: None,
         },
         capabilities: ServerCapabilities {
             tools: Some(ServerCapabilitiesTools { list_changed: None }),

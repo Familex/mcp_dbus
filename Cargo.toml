@@ -3,9 +3,6 @@ name = "mcp_dbus"
 description = "A MCP server enabling the use of D-Bus methods"
 version = "0.1.0"
 license = "MIT"
-authors = ["Link <link@sub-pop.net>"]
-repository = "https://github.com/subpop/mcp_dbus"
-documentation = "https://github.com/subpop/mcp_dbus"
 edition = "2024"
 
 [dependencies]
