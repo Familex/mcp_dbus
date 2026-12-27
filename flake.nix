@@ -1,7 +1,7 @@
 {
   description = "A MCP server enabling the use of D-Bus methods";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/a349d4b3ce421fa2a68b233bf13609665ebf0884";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs = {
     self,
