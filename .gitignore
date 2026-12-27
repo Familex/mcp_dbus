@@ -1,2 +1,13 @@
-/target
-/result
+# whitelist gitignore
+/*
+!.gitignore
+
+!README.md
+!LICENSE
+
+!flake.nix
+!flake.lock
+
+!Cargo.toml
+!Cargo.lock
+!src/
