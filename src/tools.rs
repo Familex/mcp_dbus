@@ -1,3 +1,4 @@
+use regex::Regex;
 use rust_mcp_sdk::{
     macros::{JsonSchema, mcp_tool},
     schema::{CallToolResult, TextContent, Tool, schema_utils::CallToolError},
@@ -104,6 +105,22 @@ pub struct ListMethods {
     interface: Option<String>,
 }
 
+#[mcp_tool(
+    name = "list_dbus_services",
+    description = "List available D-Bus services (names starting with colon are excluded)",
+    title = "List D-Bus Services"
+)]
+#[derive(Debug, serde::Deserialize, serde::Serialize, JsonSchema)]
+pub struct ListServices {
+    /// The D-Bus bus to use: "session" or "system".
+    bus: Option<String>,
+    /// Optional regular expression used to filter service names.
+    ///
+    /// Uses Rust regex syntax and is matched against service names, for example
+    /// `^org\.gnome\.`.
+    filter: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BatchErrorPolicy {
     Stop,
@@ -143,6 +160,27 @@ fn resolve_bus(server_bus: Option<Bus>, requested: Option<&str>) -> Result<Bus, 
     }
 }
 
+fn filter_services(names: Vec<String>, filter: Option<&str>) -> Result<Vec<String>, String> {
+    let regex = match filter {
+        Some(pattern) => Some(Regex::new(pattern).map_err(|e| {
+            format!(
+                "Invalid regular expression filter {pattern:?}: {e}. The filter uses Rust regex \
+                 syntax and is matched against service names."
+            )
+        })?),
+        None => None,
+    };
+
+    let mut services = names
+        .into_iter()
+        .filter(|name| !name.starts_with(':'))
+        .filter(|name| regex.as_ref().is_none_or(|regex| regex.is_match(name)))
+        .collect::<Vec<_>>();
+    services.sort();
+    services.dedup();
+    Ok(services)
+}
+
 async fn connect_bus(
     server_bus: Option<Bus>,
     requested: Option<&str>,
@@ -179,6 +217,25 @@ async fn fetch_introspection(
             "Service {service:?} returned an introspection reply for {object_path:?} that could \
              not be decoded as a string: {e}"
         )
+    })
+}
+
+async fn fetch_service_names(connection: &Connection) -> Result<Vec<String>, String> {
+    let reply = connection
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "ListNames",
+            &(),
+        )
+        .await
+        .map_err(|e| {
+            format!("Failed to list D-Bus services via org.freedesktop.DBus.ListNames: {e}")
+        })?;
+    let body = reply.body();
+    body.deserialize::<Vec<String>>().map_err(|e| {
+        format!("org.freedesktop.DBus.ListNames returned a reply that could not be decoded: {e}")
     })
 }
 
@@ -413,7 +470,31 @@ impl ListMethods {
     }
 }
 
-tool_box!(DBusTools, [CallMethod, CallMethodBatch, ListMethods]);
+impl ListServices {
+    #[tracing::instrument(skip(self))]
+    pub async fn call_tool(
+        &self,
+        server_bus: Option<Bus>,
+    ) -> Result<CallToolResult, CallToolError> {
+        let (connection, bus) = connect_bus(server_bus, self.bus.as_deref())
+            .await
+            .map_err(tool_error)?;
+        let names = fetch_service_names(&connection).await.map_err(tool_error)?;
+        let services = filter_services(names, self.filter.as_deref()).map_err(tool_error)?;
+        let response = json!({
+            "bus": bus.name(),
+            "services": services,
+        });
+        Ok(CallToolResult::text_content(vec![TextContent::from(
+            response.to_string(),
+        )]))
+    }
+}
+
+tool_box!(
+    DBusTools,
+    [CallMethod, CallMethodBatch, ListMethods, ListServices]
+);
 
 fn tool_description(tool_name: &str, bus: Option<Bus>) -> String {
     match (tool_name, bus) {
@@ -440,6 +521,17 @@ fn tool_description(tool_name: &str, bus: Option<Bus>) -> String {
         ("list_dbus_methods", None) => {
             "List methods available on an object on the D-Bus selected by the required bus \
              argument (\"session\" or \"system\"), including their input and output signatures"
+                .to_string()
+        }
+        ("list_dbus_services", Some(bus)) => {
+            format!(
+                "List available services on the {} D-Bus (names starting with colon are excluded)",
+                bus.name()
+            )
+        }
+        ("list_dbus_services", None) => {
+            "List available services on the D-Bus selected by the required bus argument \
+             (\"session\" or \"system\"); names starting with colon are excluded"
                 .to_string()
         }
         _ => String::new(),
@@ -508,15 +600,14 @@ mod tests {
             .unwrap()
     }
 
-    fn schema_required(tool: &Tool) -> &Vec<Value> {
+    fn schema_required(tool: &Tool) -> &[Value] {
         tool.input_schema
             .extra
             .as_ref()
-            .unwrap()
-            .get("required")
-            .unwrap()
-            .as_array()
-            .unwrap()
+            .and_then(|extra| extra.get("required"))
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     fn tool<'a>(tools: &'a [Tool], name: &str) -> &'a Tool {
@@ -605,12 +696,39 @@ mod tests {
     }
 
     #[test]
+    fn test_filter_services() {
+        let names = vec![
+            ":1.5".to_string(),
+            "org.gnome.dspy".to_string(),
+            "org.freedesktop.DBus".to_string(),
+            "io.example.App".to_string(),
+        ];
+
+        let all = filter_services(names.clone(), None).unwrap();
+        assert_eq!(
+            all,
+            vec![
+                "io.example.App".to_string(),
+                "org.freedesktop.DBus".to_string(),
+                "org.gnome.dspy".to_string(),
+            ]
+        );
+
+        let filtered = filter_services(names.clone(), Some(r"^org\.gnome\.")).unwrap();
+        assert_eq!(filtered, vec!["org.gnome.dspy".to_string()]);
+
+        let err = filter_services(names, Some("[")).unwrap_err();
+        assert!(err.contains("Invalid regular expression"), "{err}");
+    }
+
+    #[test]
     fn test_tools_for_bus_requires_bus_when_unlocked() {
         let tools = DBusTools::tools_for_bus(None);
         for name in [
             "call_dbus_method",
             "call_dbus_method_batch",
             "list_dbus_methods",
+            "list_dbus_services",
         ] {
             let tool = tool(&tools, name);
             let properties = schema_properties(tool);
@@ -638,6 +756,7 @@ mod tests {
                 "call_dbus_method",
                 "call_dbus_method_batch",
                 "list_dbus_methods",
+                "list_dbus_services",
             ] {
                 let tool = tool(&tools, name);
                 let properties = schema_properties(tool);

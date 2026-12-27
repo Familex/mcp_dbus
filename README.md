@@ -20,6 +20,8 @@ services, and other D-Bus-enabled software.
 - **Explicit Signature Fallback**: Supply the D-Bus input signature when
   introspection is unavailable or restricted.
 - **Batching**: Call the same method sequentially with multiple argument lists.
+- **Service Discovery**: List D-Bus services currently available on the selected
+  bus, with an optional regular expression filter.
 - **Session/System Bus Access**: Connects to D-Bus and enables IPC usage
 - **JSON Response Format**: Returns D-Bus method results as JSON for easy consumption
 
@@ -109,7 +111,28 @@ settings:
 
 ## Usage
 
-The server provides three tools.
+The server provides four tools.
+
+### `list_dbus_services`
+
+Lists currently available D-Bus services on the selected bus.
+
+**Parameters:**
+- `bus`: Bus to use: `"session"` or `"system"`. Required unless the server is
+  locked to a bus; omitted from the schema on locked servers
+- `filter`: Optional regular expression in Rust regex syntax, matched against
+  service names (for example `^org\.gnome\.`)
+
+Example result (with `filter` set to `^org\.gnome\.`):
+
+```json
+{
+  "bus": "session",
+  "services": [
+    "org.gnome.keyring"
+  ]
+}
+```
 
 ### `list_dbus_methods`
 
